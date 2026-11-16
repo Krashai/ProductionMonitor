@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import snap7
 from app.core.models import PLCConfig
-from app.plc.utils import decode_tag_value
+from app.plc.utils import compute_read_window, decode_tag_value
 from app.api.websocket import manager as ws_manager
 from app.db.session import SessionLocal
 from app.db.models import Line, MachineStatusHistory, ScrapEvent
@@ -175,15 +175,14 @@ class PLCWorker(threading.Thread):
                             dbs[tag.db].append(tag)
 
                         for db_num, tags in dbs.items():
-                            max_offset = max(t.offset for t in tags) + 4
-                            if any(t.type.upper() == "STRING" for t in tags):
-                                max_offset = max(max_offset, 256 + max(t.offset for t in tags if t.type.upper() == "STRING"))
-
-                            raw_data = self.client.db_read(db_num, 0, max_offset)
+                            # Czytamy tylko okno potrzebne tagom (nie cały DB od 0) —
+                            # mniejsza ramka = mniej timeoutów na przeciążonym sterowniku.
+                            start, length = compute_read_window(tags)
+                            raw_data = self.client.db_read(db_num, start, length)
 
                             for tag in tags:
                                 bit_val = getattr(tag, 'bit', 0)
-                                val = decode_tag_value(raw_data, tag.offset, tag.type, bit_val)
+                                val = decode_tag_value(raw_data, tag.offset - start, tag.type, bit_val)
                                 if val is not None:
                                     tag.value = val
                                     current_cycle_values[tag.name] = val

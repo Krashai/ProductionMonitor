@@ -21,3 +21,24 @@ def decode_tag_value(raw_data: bytearray, offset: int, tag_type: str, bit: int =
     except Exception as e:
         print(f"Błąd dekodowania tagu {tag_type} na offset {offset} bit {bit}: {e}")
         return None
+
+
+# Dla STRING czytamy zapas: 2 bajty nagłówka + do 254 znaków (jak dotychczas: 256 + offset).
+STRING_READ_SPAN = 256
+# Najdłuższy typ skalarny, jaki dekodujemy (REAL/DINT), więc tyle bajtów za ostatnim offsetem.
+SCALAR_READ_SPAN = 4
+
+
+def compute_read_window(tags) -> tuple[int, int]:
+    """Zwraca (start, długość) najmniejszego okna DB pokrywającego wszystkie tagi.
+
+    Dekodowanie musi używać `tag.offset - start`, bo bufor zaczyna się w `start`.
+    """
+    if not tags:
+        raise ValueError("compute_read_window: brak tagów")
+    start = min(t.offset for t in tags)
+    end = max(t.offset for t in tags) + SCALAR_READ_SPAN
+    string_offsets = [t.offset for t in tags if t.type.upper() == "STRING"]
+    if string_offsets:
+        end = max(end, STRING_READ_SPAN + max(string_offsets))
+    return start, end - start
