@@ -6,6 +6,7 @@
  */
 
 import { NextResponse, type NextRequest } from 'next/server';
+import { isUsableSessionSecret } from '@/lib/session-secret';
 
 const COOKIE_NAME = 'planning_session';
 const LOGIN_PATH = '/planning/login';
@@ -38,7 +39,7 @@ async function verifySessionEdge(
   if (!token) return false;
 
   const secret = process.env.PLANNING_SESSION_SECRET;
-  if (!secret || secret.length < 32) return false;
+  if (!isUsableSessionSecret(secret)) return false;
 
   const parts = token.split('.');
   if (parts.length !== 3) return false;

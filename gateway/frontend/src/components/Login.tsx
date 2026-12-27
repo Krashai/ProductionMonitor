@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import axios from 'axios';
 import api from '../api';
 
 interface LoginProps {
@@ -15,8 +16,9 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
     try {
       const response = await api.post('/login', { username, password });
       onLogin(response.data.access_token);
-    } catch {
-      setError('Błędne hasło lub nazwa użytkownika');
+    } catch (err) {
+      const blocked = axios.isAxiosError(err) && err.response?.status === 429;
+      setError(blocked ? 'Za dużo nieudanych prób. Spróbuj za 5 minut.' : 'Błędne hasło lub nazwa użytkownika');
     }
   };
 
@@ -49,7 +51,6 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
           Zaloguj
         </button>
       </form>
-      <p className="mt-4 text-xs text-gray-500 text-center">Domyślne: admin / admin</p>
     </div>
   );
 };

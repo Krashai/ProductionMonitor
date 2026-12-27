@@ -8,6 +8,8 @@ services:
       - ./backend/config:/app/backend/config
     environment:
       - TZ=Europe/Warsaw
+      - GATEWAY_ADMIN_PASSWORD=${GATEWAY_ADMIN_PASSWORD:?GATEWAY_ADMIN_PASSWORD musi być ustawione}
+      - GATEWAY_SECRET_KEY=${GATEWAY_SECRET_KEY:?GATEWAY_SECRET_KEY musi być ustawione (openssl rand -hex 32)}
 
   frontend:
     build: ./frontend

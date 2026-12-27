@@ -1,6 +1,6 @@
 'use server';
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import {
   PLANNING_COOKIE_NAME,
@@ -8,18 +8,39 @@ import {
   signSession,
   verifyPassword,
 } from '@/lib/auth';
+import {
+  isLoginBlocked,
+  recordLoginFailure,
+  resetLoginFailures,
+} from '@/lib/login-limit';
 
 /**
  * Server action wywoływany z formularza /planning/login.
  * Po sukcesie ustawia HMAC-podpisane cookie sesji i przekierowuje na /planning.
- * Po błędzie wraca do /planning/login z parametrem ?error=invalid.
+ * Po błędzie wraca do /planning/login z parametrem ?error=invalid,
+ * a po serii błędów z tego samego adresu ?error=blocked.
  */
 export async function loginPlanning(formData: FormData) {
+  // X-Real-IP ustawia nginx, a przy wejściu bezpośrednio na port 3001
+  // zostaje adres dopisany przez Next.js do X-Forwarded-For.
+  const requestHeaders = await headers();
+  const client =
+    requestHeaders.get('x-real-ip') ??
+    requestHeaders.get('x-forwarded-for') ??
+    'unknown';
+  if (isLoginBlocked(client)) {
+    redirect('/planning/login?error=blocked');
+  }
+
   const password = String(formData.get('password') ?? '');
 
   if (!password || !verifyPassword(password)) {
+    recordLoginFailure(client);
+    console.warn(`Nieudane logowanie do /planning z ${client}`);
     redirect('/planning/login?error=invalid');
   }
+
+  resetLoginFailures(client);
 
   const expiresAt = Date.now() + PLANNING_SESSION_DURATION_MS;
   const token = signSession(expiresAt);

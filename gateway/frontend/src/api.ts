@@ -41,6 +41,20 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config;
 });
 
+// Token wygasł albo klucz na serwerze się zmienił: wracamy do logowania.
+// Bez tego panel pokazywałby pustą listę sterowników.
+export const endSession = () => {
+  localStorage.removeItem('token');
+  window.location.assign('/login');
+};
+
+api.interceptors.response.use(undefined, (error) => {
+  if (axios.isAxiosError(error) && error.response?.status === 401 && error.config?.url !== '/login') {
+    endSession();
+  }
+  return Promise.reject(error);
+});
+
 export const createPLC = (plc: Omit<PLC, 'online'>) => api.post('/plcs', plc);
 export const updatePLC = (id: string, plc: Omit<PLC, 'online'>) => api.put(`/plcs/${id}`, plc);
 export const deletePLC = (id: string) => api.delete(`/plcs/${id}`);

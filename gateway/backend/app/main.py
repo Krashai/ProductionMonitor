@@ -4,20 +4,19 @@ import requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, datetime
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends, status
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 from typing import List
 
-from app.core.config import load_settings, save_settings
-from app.core.models import PLCConfig, GlobalSettings, Token, LoginRequest, User, HallConfig, Tag
+from app.core.config import load_settings
+from app.core.models import PLCConfig, Token, LoginRequest, User, HallConfig, Tag
 from app.core.security import (
-    verify_password, get_password_hash, create_access_token, 
-    SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
+    verify_admin_password, create_access_token, get_token_username,
+    login_limiter, ACCESS_TOKEN_EXPIRE_MINUTES
 )
 from app.plc.worker import PLCWorker
-from app.api.websocket import manager as ws_manager
+from app.api.websocket import authenticate as ws_authenticate, manager as ws_manager
 from app.db.session import SessionLocal, engine
 from app.db.models import Hall, Line, MachineStatusHistory, ScrapEvent, ProductionPlan, DowntimeComment, Base
 
@@ -31,18 +30,14 @@ workers: List[PLCWorker] = []
 
 async def get_current_user(token: str = Depends(oauth2_scheme)):
     """Weryfikuje token JWT dla chronionych tras."""
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Błędne poświadczenia",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None: raise credentials_exception
-        return User(username=username)
-    except JWTError:
-        raise credentials_exception
+    username = get_token_username(token)
+    if username is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Błędne poświadczenia",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return User(username=username)
 
 NOTIFY_TOKEN = os.getenv("NOTIFY_TOKEN")
 NOTIFY_URL = "http://dashboard-app:3000/api/notify"
@@ -98,12 +93,6 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_event_loop()
     settings = load_settings()
     
-    # Inicjalizacja hasła admina (jeśli brak)
-    if not settings.admin_password_hash:
-        settings.admin_password_hash = get_password_hash("admin")
-        save_settings(settings)
-        print("Ustawiono domyślne hasło: admin/admin", flush=True)
-    
     # Inicjalizacja workerów z bazy danych
     db = SessionLocal()
     try:
@@ -144,11 +133,16 @@ app.add_middleware(
 )
 
 @app.post("/login", response_model=Token)
-async def login(req: LoginRequest):
-    settings = load_settings()
-    if not verify_password(req.password, settings.admin_password_hash):
+async def login(req: LoginRequest, request: Request):
+    client = request.client.host if request.client else "unknown"
+    if login_limiter.is_blocked(client):
+        raise HTTPException(status_code=429, detail="Za dużo nieudanych prób. Spróbuj za 5 minut.")
+    if not verify_admin_password(req.password):
+        login_limiter.record_failure(client)
+        print(f"Nieudane logowanie do gatewaya z {client}", flush=True)
         raise HTTPException(status_code=401, detail="Błędne hasło")
-    
+    login_limiter.reset(client)
+
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
         data={"sub": req.username}, expires_delta=access_token_expires
@@ -321,7 +315,10 @@ async def delete_plc(plc_id: str, current_user: User = Depends(get_current_user)
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    await ws_manager.connect(websocket)
+    await websocket.accept()
+    if not await ws_authenticate(websocket):
+        return
+    ws_manager.connect(websocket)
     try:
         while True:
             await websocket.receive_text()

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { endSession } from '../api';
 import type { PLC } from '../api';
 
 const WS_URL = (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_WS_URL || `ws://${window.location.hostname}:8000/ws`;
@@ -6,6 +7,8 @@ const WS_URL = (import.meta as unknown as { env: Record<string, string | undefin
 const INITIAL_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 const HEARTBEAT_INTERVAL_MS = 20000;
+// Kod zamknięcia, którym backend odrzuca nieważny token.
+const WS_POLICY_VIOLATION = 1008;
 
 export type WsStatus = 'connecting' | 'connected' | 'disconnected';
 
@@ -69,6 +72,8 @@ export const usePLCWebsocket = (
 
       ws.onopen = () => {
         if (!mounted) { ws?.close(); return; }
+        // Backend oczekuje tokenu jako pierwszej wiadomości.
+        ws?.send(localStorage.getItem('token') ?? '');
         backoff = INITIAL_BACKOFF_MS;
         setStatus('connected');
 
@@ -102,9 +107,10 @@ export const usePLCWebsocket = (
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event: CloseEvent) => {
         if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
         if (!mounted) return;
+        if (event.code === WS_POLICY_VIOLATION) { endSession(); return; }
         setStatus('disconnected');
         scheduleReconnect();
       };
