@@ -12,7 +12,7 @@ Monitoring linii produkcyjnych. `gateway/` (FastAPI + React) czyta sterowniki Si
 
 - Schemat bazy wdraża `dashboard/init-db.sh` przez `prisma db push`; migracji nie ma.
 - `gateway/backend/app/db/models.py` i `dashboard/prisma/schema.prisma` opisują wspólne tabele. Zmieniaj oba razem.
-- Historia statusów i braków jest kasowana po 7 dniach (`dashboard/prisma/init_timescale.sql`), więc raport z dłuższego okresu nie ma pełnych danych.
+- Historia statusów i braków jest celowo kasowana po 7 dniach (`dashboard/prisma/init_timescale.sql`). To wystarcza, więc nie wydłużaj retencji i nie projektuj raportów z dłuższego okresu.
 - W `/api/notify` najpierw `revalidateTag('halls-data')`, potem wysłanie zdarzenia. Odwrotna kolejność pokazuje stare dane.
 - Zbocze sygnału braków wykrywa gateway. Dashboard ufa wpisom `ScrapEvent` i nie liczy ich ponownie.
 - Próg `MIN_DISPLAY_SPEED` dotyczy tylko wyświetlania. W bazie zostają surowe wartości.
