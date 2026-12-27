@@ -3,15 +3,16 @@
 import { format } from 'date-fns';
 import { pl } from 'date-fns/locale';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
-import type { ImportConflict, ImportRow } from '@/lib/import-types';
+import type { ImportConflict, ImportOverlap, ImportRow } from '@/lib/import-types';
 
 interface Props {
   newRows: ImportRow[];
   conflictingExisting: ImportConflict[];
   conflictingNew: ImportRow[];
+  overlapsInFile: ImportOverlap[];
 }
 
-export function ImportConflictView({ newRows, conflictingExisting, conflictingNew }: Props) {
+export function ImportConflictView({ newRows, conflictingExisting, conflictingNew, overlapsInFile }: Props) {
   const totalToImport = newRows.length + conflictingNew.length;
   const hasConflicts = conflictingExisting.length > 0;
 
@@ -38,6 +39,29 @@ export function ImportConflictView({ newRows, conflictingExisting, conflictingNe
           </p>
         </div>
       </div>
+
+      {/* Kolizje wewnątrz pliku */}
+      {overlapsInFile.length > 0 && (
+        <section className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+          <AlertTriangle size={16} className="text-amber-600 mt-0.5 shrink-0" />
+          <div>
+            <h3 className="text-[10px] font-black text-amber-800 uppercase tracking-widest">
+              Zlecenia w pliku nachodzą na siebie ({overlapsInFile.length})
+            </h3>
+            <ul className="text-xs text-amber-700 mt-1 max-h-32 overflow-y-auto">
+              {overlapsInFile.map(({ first, second }) => (
+                <li key={second.id}>
+                  {second.lineName}: {first.productIndex} i {second.productIndex},{' '}
+                  {format(new Date(second.startTime), 'dd.MM HH:mm', { locale: pl })}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-amber-700 mt-2">
+              Import zapisze je mimo kolizji. Jeśli to pomyłka, popraw plik i wgraj go ponownie.
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Nowe zlecenia */}
       {newRows.length > 0 && (

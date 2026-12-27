@@ -16,6 +16,12 @@ import type {
   ImportRow,
 } from '@/lib/import-types';
 import { requirePlanningAccess } from '@/lib/auth';
+import {
+  findOverlapsInFile,
+  isValidSpeed,
+  splitImportConflicts,
+  validatePlan,
+} from '@/lib/plan-rules';
 
 /**
  * Pobiera wszystkie hale wraz z liniami i ich aktualnym stanem
@@ -91,6 +97,8 @@ export async function addProductionPlan(data: {
 }) {
   const gate = await requirePlanningAccess();
   if (gate) return gate;
+  const invalid = validatePlan(data);
+  if (invalid) return { success: false, error: invalid };
   try {
     // 1. Sprawdź kolizje
     const overlap = await prisma.productionPlan.findFirst({
@@ -143,24 +151,34 @@ export async function updateProductionPlan(id: string, data: {
   const gate = await requirePlanningAccess();
   if (gate) return gate;
   try {
-    // Jeśli zmieniamy czasy lub linię, sprawdź kolizje (wykluczając obecny rekord)
-    if (data.startTime || data.endTime || data.lineId) {
-      const current = await prisma.productionPlan.findUnique({ where: { id } });
-      if (!current) return { success: false, error: 'Nie znaleziono planu.' };
+    const current = await prisma.productionPlan.findUnique({ where: { id } });
+    if (!current) return { success: false, error: 'Nie znaleziono planu.' };
 
-      const startTime = data.startTime || current.startTime;
-      const endTime = data.endTime || current.endTime;
-      const lineId = data.lineId || current.lineId;
+    // Jawna lista pól: Prisma odrzuca cały zapis, gdy dostanie nieznane pole.
+    const next = {
+      lineId: data.lineId ?? current.lineId,
+      productIndex: data.productIndex ?? current.productIndex,
+      startTime: data.startTime ?? current.startTime,
+      endTime: data.endTime ?? current.endTime,
+      plannedSpeed: data.plannedSpeed ?? current.plannedSpeed,
+    };
+    const invalid = validatePlan(next);
+    if (invalid) return { success: false, error: invalid };
 
+    // Kolizję sprawdzamy tylko po zmianie linii lub czasu. Plan świadomie
+    // dodany mimo kolizji musi dać się dalej edytować.
+    const moved =
+      next.lineId !== current.lineId ||
+      next.startTime.getTime() !== current.startTime.getTime() ||
+      next.endTime.getTime() !== current.endTime.getTime();
+    if (moved) {
       const overlap = await prisma.productionPlan.findFirst({
         where: {
           id: { not: id },
-          lineId,
-          AND: [
-            { startTime: { lt: endTime } },
-            { endTime: { gt: startTime } }
-          ]
-        }
+          lineId: next.lineId,
+          startTime: { lt: next.endTime },
+          endTime: { gt: next.startTime },
+        },
       });
 
       if (overlap) {
@@ -170,7 +188,7 @@ export async function updateProductionPlan(id: string, data: {
 
     const updated = await prisma.productionPlan.update({
       where: { id },
-      data,
+      data: next,
     });
 
     revalidatePath('/');
@@ -204,63 +222,51 @@ export async function deleteProductionPlan(id: string) {
 }
 
 /**
- * Pobiera wszystkie plany dla wszystkich linii w danym zakresie
+ * Pobiera wszystkie plany dla wszystkich linii w danym zakresie.
+ * Błąd bazy trafia do error boundary, tak jak w getHallsWithLines: pusta
+ * lista wyglądałaby jak skasowany harmonogram. Dotyczy też getLines,
+ * getHalls i getImportLines.
  */
 export async function getAllProductionPlans(from: Date, to: Date) {
-  try {
-    const plans = await prisma.productionPlan.findMany({
-      where: {
-        OR: [
-          { startTime: { lte: to }, endTime: { gte: from } }
-        ]
-      },
-      include: {
-        line: {
-          select: { name: true, hall: { select: { name: true } } }
-        }
-      },
-      orderBy: { startTime: 'asc' }
-    });
-    return JSON.parse(JSON.stringify(plans));
-  } catch (error) {
-    console.error('Error fetching all plans:', error);
-    return [];
-  }
+  const plans = await prisma.productionPlan.findMany({
+    where: {
+      OR: [
+        { startTime: { lte: to }, endTime: { gte: from } }
+      ]
+    },
+    include: {
+      line: {
+        select: { name: true, hall: { select: { name: true } } }
+      }
+    },
+    orderBy: { startTime: 'asc' }
+  });
+  return JSON.parse(JSON.stringify(plans));
 }
 
 /**
  * Pobiera prostą listę wszystkich linii
  */
 export async function getLines() {
-  try {
-    const lines = await prisma.line.findMany({
-      select: {
-        id: true,
-        name: true,
-        hallId: true,
-        hall: { select: { name: true } },
-      },
-    });
-    console.log(`Fetched ${lines.length} lines for dropdown.`);
-    return JSON.parse(JSON.stringify(lines));
-  } catch (error) {
-    console.error('Error fetching lines:', error);
-    return [];
-  }
+  const lines = await prisma.line.findMany({
+    select: {
+      id: true,
+      name: true,
+      hallId: true,
+      hall: { select: { name: true } },
+    },
+  });
+  console.log(`Fetched ${lines.length} lines for dropdown.`);
+  return JSON.parse(JSON.stringify(lines));
 }
 
 /**
  * Pobiera listę hal dla zakładek
  */
 export async function getHalls() {
-  try {
-    return await prisma.hall.findMany({
-      orderBy: { name: 'asc' }
-    });
-  } catch (error) {
-    console.error('Error fetching halls:', error);
-    return [];
-  }
+  return await prisma.hall.findMany({
+    orderBy: { name: 'asc' }
+  });
 }
 
 /**
@@ -829,31 +835,25 @@ async function getLineIncidents(lineId: string, from: Date, to: Date) {
  * zasobów z pliku Excel na linie z bazy.
  */
 export async function getImportLines(): Promise<ImportLine[]> {
-  try {
-    const lines = await prisma.line.findMany({
-      select: {
-        id: true,
-        plcId: true,
-        name: true,
-        hall: { select: { name: true } },
-      },
-      orderBy: [{ hall: { name: 'asc' } }, { name: 'asc' }],
-    });
-    return lines.map((l) => ({
-      id: l.id,
-      plcId: l.plcId,
-      name: l.name,
-      hallName: l.hall.name,
-    }));
-  } catch (error) {
-    console.error('Error fetching import lines:', error);
-    return [];
-  }
+  const lines = await prisma.line.findMany({
+    select: {
+      id: true,
+      plcId: true,
+      name: true,
+      hall: { select: { name: true } },
+    },
+    orderBy: [{ hall: { name: 'asc' } }, { name: 'asc' }],
+  });
+  return lines.map((l) => ({
+    id: l.id,
+    plcId: l.plcId,
+    name: l.name,
+    hallName: l.hall.name,
+  }));
 }
 
 // Limity zabezpieczające serwerową ścieżkę importu przed nadużyciem
 const IMPORT_MAX_ROWS = 5000;
-const IMPORT_MAX_SPEED = 10000; // m/min
 const IMPORT_HORIZON_MS = 365 * 24 * 60 * 60 * 1000; // ±1 rok od „teraz"
 
 /**
@@ -890,12 +890,7 @@ export async function checkAndExecuteImport(
     }
 
     // Walidacja prędkości — finite + dolny i górny limit
-    const invalidSpeed = rows.filter(
-      (r) =>
-        !Number.isFinite(r.plannedSpeed) ||
-        r.plannedSpeed <= 0 ||
-        r.plannedSpeed > IMPORT_MAX_SPEED
-    );
+    const invalidSpeed = rows.filter((r) => !isValidSpeed(r.plannedSpeed));
     if (invalidSpeed.length > 0) {
       return {
         success: false,
@@ -944,7 +939,9 @@ export async function checkAndExecuteImport(
     const rangeStart = new Date(Math.min(...allStarts));
     const rangeEnd = new Date(Math.max(...allEnds));
 
-    const existingConflicts = await prisma.productionPlan.findMany({
+    // Zapytanie zawęża tylko okno czasu; faktyczne kolizje wybiera
+    // splitImportConflicts.
+    const existingInRange = await prisma.productionPlan.findMany({
       where: {
         lineId: { in: lineIds },
         AND: [{ startTime: { lt: rangeEnd } }, { endTime: { gt: rangeStart } }],
@@ -953,7 +950,7 @@ export async function checkAndExecuteImport(
       orderBy: { startTime: 'asc' },
     });
 
-    const conflictingExisting: ImportConflict[] = existingConflicts.map((p) => ({
+    const candidates: ImportConflict[] = existingInRange.map((p) => ({
       id: p.id,
       lineId: p.lineId,
       lineName: `${p.line.hall.name} — ${p.line.name}`,
@@ -961,24 +958,18 @@ export async function checkAndExecuteImport(
       startTime: p.startTime,
       endTime: p.endTime,
     }));
-
-    const conflictingLineIds = new Set(conflictingExisting.map((c) => c.lineId));
-    const conflictingNew = rows.filter((r) => {
-      if (!conflictingLineIds.has(r.lineId)) return false;
-      return existingConflicts.some(
-        (c) =>
-          c.lineId === r.lineId &&
-          new Date(r.startTime) < c.endTime &&
-          new Date(r.endTime) > c.startTime
-      );
-    });
-    const conflictingNewIds = new Set(conflictingNew.map((r) => r.id));
-    const newRows = rows.filter((r) => !conflictingNewIds.has(r.id));
+    const { newRows, conflictingNew, conflictingExisting } =
+      splitImportConflicts(rows, candidates);
 
     if (!confirmed) {
       return {
         success: true,
-        preview: { newRows, conflictingExisting, conflictingNew },
+        preview: {
+          newRows,
+          conflictingExisting,
+          conflictingNew,
+          overlapsInFile: findOverlapsInFile(rows),
+        },
       };
     }
 
@@ -998,9 +989,9 @@ export async function checkAndExecuteImport(
     }
 
     await prisma.$transaction(async (tx) => {
-      if (existingConflicts.length > 0) {
+      if (conflictingExisting.length > 0) {
         await tx.productionPlan.deleteMany({
-          where: { id: { in: existingConflicts.map((c) => c.id) } },
+          where: { id: { in: conflictingExisting.map((c) => c.id) } },
         });
       }
       await tx.productionPlan.createMany({

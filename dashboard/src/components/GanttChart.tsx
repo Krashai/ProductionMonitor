@@ -46,6 +46,9 @@ export function GanttChart({ lines, initialPlans, halls }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
   const [zoomDays, setZoomDays] = useState<3 | 7 | 14>(14);
   const [plans, setPlans] = useState<Plan[]>(initialPlans);
+  // Lokalna kopia służy tylko do natychmiastowego przesunięcia paska.
+  // Źródłem prawdy są plany z serwera (dodanie, import, edycja, usunięcie).
+  useEffect(() => setPlans(initialPlans), [initialPlans]);
   const [editingPlan, setEditingPlan] = useState<Plan | null>(null);
   const [loading, setLoading] = useState(false);
   
@@ -110,17 +113,25 @@ export function GanttChart({ lines, initialPlans, halls }: Props) {
     });
   };
 
-  const handleUpdate = async (id: string, start: Date, end: Date) => {
+  /** Zwraca false, gdy zapis się nie udał i pasek ma wrócić na miejsce. */
+  const handleUpdate = async (id: string, start: Date, end: Date): Promise<boolean> => {
     setLoading(true);
-    const result = await updateProductionPlan(id, { startTime: start, endTime: end });
-    if (result.success) {
+    try {
+      const result = await updateProductionPlan(id, { startTime: start, endTime: end });
+      if (!result.success) {
+        alert(result.error || 'Błąd aktualizacji');
+        return false;
+      }
       setPlans(prev => prev.map(p => p.id === id ? { ...p, startTime: start, endTime: end } : p));
       router.refresh();
-    } else {
-      alert(result.error || 'Błąd aktualizacji');
-      setPlans([...plans]); 
+      return true;
+    } catch (err) {
+      console.error('Przesunięcie planu nie powiodło się:', err);
+      alert('Brak połączenia z serwerem. Spróbuj ponownie.');
+      return false;
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -360,6 +371,9 @@ export function GanttChart({ lines, initialPlans, halls }: Props) {
   );
 }
 
+// Mniejszy ruch myszy to kliknięcie, a nie przesunięcie planu.
+const DRAG_THRESHOLD_PX = 4;
+
 function GanttBar({ plan, getX, getDate, onEdit, onUpdate, checkCollision, HOUR_WIDTH }: any) {
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
@@ -396,22 +410,29 @@ function GanttBar({ plan, getX, getDate, onEdit, onUpdate, checkCollision, HOUR_
     }
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = async (e: React.MouseEvent) => {
     if (!isDragging && !isResizing) return;
-
-    const newStart = getDate(tempPos.left);
-    const newEnd = isDragging 
-      ? addMinutes(newStart, (originalPos.current.width / HOUR_WIDTH) * 60) 
-      : getDate(tempPos.left + tempPos.width);
-
-    if (checkCollision(plan.id, plan.lineId, newStart, newEnd)) {
-      setTempPos(originalPos.current);
-    } else {
-      onUpdate(plan.id, newStart, newEnd);
-    }
-
     setIsDragging(false);
     setIsResizing(false);
+
+    if (Math.abs(e.clientX - startX.current) < DRAG_THRESHOLD_PX) {
+      setTempPos(originalPos.current);
+      return;
+    }
+
+    // Czas trwania i początek bierzemy z planu, nie z pikseli, żeby
+    // przesunięcie nie zmieniało długości, a rozciąganie początku.
+    const oldStart = new Date(plan.startTime);
+    const duration = new Date(plan.endTime).getTime() - oldStart.getTime();
+    const newStart: Date = isDragging ? getDate(tempPos.left) : oldStart;
+    const newEnd: Date = isDragging
+      ? new Date(newStart.getTime() + duration)
+      : getDate(tempPos.left + tempPos.width);
+
+    const saved =
+      !checkCollision(plan.id, plan.lineId, newStart, newEnd) &&
+      (await onUpdate(plan.id, newStart, newEnd));
+    if (!saved) setTempPos(originalPos.current);
   };
 
   // Keep internal state in sync with external props/zoom changes
@@ -442,6 +463,7 @@ function GanttBar({ plan, getX, getDate, onEdit, onUpdate, checkCollision, HOUR_
         <span className="text-[10px] font-bold text-white truncate leading-none">{plan.productIndex}</span>
         
         <button 
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onEdit(); }}
           className="absolute right-1 top-1 opacity-0 group-hover/bar:opacity-100 bg-white/20 hover:bg-white/30 text-white p-1 rounded-md transition-all"
         >

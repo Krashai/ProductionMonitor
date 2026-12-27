@@ -4,7 +4,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import { addProductionPlan, updateProductionPlan, deleteProductionPlan } from '@/app/actions';
 import { AlertCircle, Check, Loader2, Trash2, Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { format, addDays, startOfDay, isSameDay, startOfMonth, endOfMonth, eachDayOfInterval, startOfWeek, endOfWeek, addMonths, subMonths, isWithinInterval, endOfDay } from 'date-fns';
+import { format, addHours, startOfMinute, startOfDay, isSameDay, startOfMonth, endOfMonth, eachDayOfInterval, startOfWeek, endOfWeek, addMonths, subMonths, isWithinInterval, endOfDay } from 'date-fns';
 import { pl } from 'date-fns/locale';
 
 interface Plan {
@@ -34,16 +34,27 @@ interface Props {
   onSuccess?: () => void;
 }
 
+// Długość nowego planu podpowiadana w formularzu: jedna zmiana.
+const DEFAULT_PLAN_HOURS = 8;
+
+interface PlanPayload {
+  lineId: string;
+  productIndex: string;
+  plannedSpeed: number;
+  startTime: Date;
+  endTime: Date;
+}
+
 export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: Props) {
   const [loading, setLoading] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
-  const [lastData, setLastData] = useState<any>(null);
+  const [lastData, setLastData] = useState<PlanPayload | null>(null);
 
   // Form State
   const [selectedLineId, setSelectedLineId] = useState<string>(initialData?.lineId || '');
-  const [startDT, setStartDT] = useState<Date>(initialData ? new Date(initialData.startTime) : new Date());
-  const [endDT, setEndDT] = useState<Date>(initialData ? new Date(initialData.endTime) : addDays(new Date(), 0.3));
+  const [startDT, setStartDT] = useState<Date>(initialData ? new Date(initialData.startTime) : startOfMinute(new Date()));
+  const [endDT, setEndDT] = useState<Date>(initialData ? new Date(initialData.endTime) : addHours(startOfMinute(new Date()), DEFAULT_PLAN_HOURS));
 
   const isEdit = !!initialData;
 
@@ -52,30 +63,44 @@ export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: 
     return (allPlans || []).filter(p => p.lineId === selectedLineId && p.id !== initialData?.id);
   }, [allPlans, selectedLineId, initialData]);
 
-  async function onSubmit(e: React.FormEvent<HTMLFormElement>, ignoreWarning = false) {
+  function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
-    setLoading(true);
-    setMessage(null);
-    setWarning(null);
-
     const payload = {
       lineId: selectedLineId,
       productIndex: formData.get('productIndex') as string,
       plannedSpeed: parseFloat(formData.get('plannedSpeed') as string),
       startTime: startDT,
-      endTime: endDT,
-      ignoreWarning
+      endTime: endDT
     };
 
     if (endDT <= startDT) {
       setMessage({ type: 'error', text: 'Koniec musi być po rozpoczęciu.' });
-      setLoading(false);
       return;
     }
 
     setLastData(payload);
-    let result = isEdit ? await updateProductionPlan(initialData!.id, payload) : await addProductionPlan(payload);
+    save(payload, false);
+  }
+
+  async function save(payload: PlanPayload, ignoreWarning: boolean) {
+    setLoading(true);
+    setMessage(null);
+    setWarning(null);
+    try {
+      await sendPlan(payload, ignoreWarning);
+    } catch (err) {
+      console.error('Zapis planu nie powiódł się:', err);
+      setMessage({ type: 'error', text: 'Brak połączenia z serwerem. Spróbuj ponownie.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function sendPlan(payload: PlanPayload, ignoreWarning: boolean) {
+    const result = isEdit
+      ? await updateProductionPlan(initialData!.id, payload)
+      : await addProductionPlan({ ...payload, ignoreWarning });
 
     if (result.success) {
       setMessage({ type: 'success', text: isEdit ? 'Zaktualizowano.' : 'Dodano pomyślnie.' });
@@ -88,12 +113,31 @@ export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: 
     } else if ('error' in result) {
       setMessage({ type: 'error', text: result.error || 'Błąd.' });
     }
-    setLoading(false);
   }
+
+  async function handleDelete() {
+    if (!confirm('Usunąć?')) return;
+    setLoading(true);
+    setMessage(null);
+    try {
+      const result = await deleteProductionPlan(initialData!.id);
+      if (result.success) onSuccess?.();
+      else setMessage({ type: 'error', text: result.error || 'Nie udało się usunąć zlecenia.' });
+    } catch (err) {
+      console.error('Usunięcie planu nie powiodło się:', err);
+      setMessage({ type: 'error', text: 'Brak połączenia z serwerem. Spróbuj ponownie.' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Ostrzeżenie dotyczy wysłanych danych, więc po ich zmianie znika.
+  const changeStart = (d: Date) => { setStartDT(d); setWarning(null); };
+  const changeEnd = (d: Date) => { setEndDT(d); setWarning(null); };
 
   return (
     <div className={cn("bg-white text-left", !isEdit && "border border-slate-200 rounded-[2.5rem] p-8 shadow-sm")}>
-      <form id="plan-form" onSubmit={onSubmit} className="space-y-8 text-left">
+      <form id="plan-form" onSubmit={onSubmit} onChange={() => setWarning(null)} className="space-y-8 text-left">
         <div className="space-y-6">
           <div className="space-y-2">
             <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Linia Produkcyjna</label>
@@ -120,11 +164,11 @@ export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: 
           <div className="grid grid-cols-1 gap-6">
             <div className="space-y-2">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Rozpoczęcie</label>
-              <DateTimePicker value={startDT} onChange={setStartDT} label="Start" linePlans={linePlans} />
+              <DateTimePicker value={startDT} onChange={changeStart} label="Start" linePlans={linePlans} />
             </div>
             <div className="space-y-2">
               <label className="text-[10px] font-black text-blue-500 uppercase tracking-widest ml-1">Zakończenie</label>
-              <DateTimePicker value={endDT} onChange={setEndDT} label="Koniec" highlight linePlans={linePlans} />
+              <DateTimePicker value={endDT} onChange={changeEnd} label="Koniec" highlight linePlans={linePlans} />
             </div>
           </div>
 
@@ -149,8 +193,8 @@ export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: 
               <p className="text-xs font-bold leading-relaxed uppercase tracking-tight">{warning}</p>
             </div>
             <button 
-              type="submit"
-              onClick={() => { /* Handled by onSubmit with ignoreWarning */ }}
+              type="button"
+              onClick={() => { if (lastData) save(lastData, true); }}
               className="w-full bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black uppercase tracking-[0.2em] py-3 rounded-xl transition-all shadow-lg"
             >
               Ignoruj i zapisz
@@ -163,7 +207,7 @@ export function ProductionPlanForm({ lines, allPlans, initialData, onSuccess }: 
             {loading ? <Loader2 className="animate-spin" size={18} /> : isEdit ? 'Zapisz Zmiany' : 'Zatwierdź Plan'}
           </button>
           {isEdit && (
-            <button type="button" onClick={() => { if(confirm('Usunąć?')) deleteProductionPlan(initialData!.id).then(() => onSuccess?.()) }} className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-5 rounded-2xl border border-rose-100"><Trash2 size={20} /></button>
+            <button type="button" onClick={handleDelete} disabled={loading} className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-5 rounded-2xl border border-rose-100"><Trash2 size={20} /></button>
           )}
         </div>
       </form>
@@ -203,13 +247,13 @@ function DateTimePicker({ value, onChange, label, highlight, linePlans }: { valu
 
   const updateTime = (h: number, m: number) => {
     const next = new Date(value);
-    next.setHours(h, m);
+    next.setHours(h, m, 0, 0);
     onChange(next);
   };
 
   const updateDate = (d: Date) => {
     const next = new Date(d);
-    next.setHours(value.getHours(), value.getMinutes());
+    next.setHours(value.getHours(), value.getMinutes(), 0, 0);
     onChange(next);
   };
 
