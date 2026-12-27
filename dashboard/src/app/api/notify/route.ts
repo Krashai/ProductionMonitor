@@ -9,6 +9,10 @@ const ALLOWED_TYPES: ReadonlyArray<RealtimeEvent['type']> = [
   'REVALIDATE',
 ]
 
+// Linie z seeda mają CUID, a dodane w panelu gatewaya UUID.
+const LINE_ID_PATTERN =
+  /^(c[a-z0-9]{20,30}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/
+
 const NOTIFY_TOKEN = process.env.NOTIFY_TOKEN
 
 if (!NOTIFY_TOKEN && process.env.NODE_ENV !== 'production') {
@@ -72,8 +76,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid event type' }, { status: 400 })
     }
 
-    // CUID format validation — prevents data poisoning / log injection
-    if (lineId !== undefined && !/^c[a-z0-9]{20,30}$/.test(lineId)) {
+    // Walidacja formatu chroni przed wstrzyknięciem do logów i zdarzeń.
+    if (lineId !== undefined && !LINE_ID_PATTERN.test(lineId)) {
       return NextResponse.json({ error: 'Invalid lineId' }, { status: 400 })
     }
 

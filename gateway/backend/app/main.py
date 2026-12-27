@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer
-from typing import List
+from typing import List, Optional
 
 from app.core.config import load_settings
 from app.core.models import PLCConfig, Token, LoginRequest, User, HallConfig, Tag
@@ -27,6 +27,29 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 # Globalny stan
 workers: List[PLCWorker] = []
+
+# Zmiany listy workerów czekają na zakończenie wątku, więc muszą iść po kolei.
+# Inaczej dwa równoległe zapisy uruchomiłyby dwa workery dla jednej linii.
+_workers_lock = asyncio.Lock()
+WORKER_STOP_TIMEOUT_SECONDS = 10.0
+
+
+def start_worker(config: PLCConfig):
+    worker = PLCWorker(config, asyncio.get_running_loop(), load_settings().poll_rate)
+    worker.start()
+    workers.append(worker)
+
+
+async def stop_worker(plc_id: str) -> Optional[PLCConfig]:
+    """Zatrzymuje workera i czeka na koniec wątku, żeby nie nadpisał już
+    danych linii. Zwraca jego konfigurację albo None, gdy go nie było."""
+    target = next((w for w in workers if w.config.id == plc_id), None)
+    if target is None:
+        return None
+    workers.remove(target)
+    target.stop()
+    await asyncio.to_thread(target.join, WORKER_STOP_TIMEOUT_SECONDS)
+    return target.config
 
 async def get_current_user(token: str = Depends(oauth2_scheme)):
     """Weryfikuje token JWT dla chronionych tras."""
@@ -171,6 +194,8 @@ async def add_hall(hall: HallConfig, current_user: User = Depends(get_current_us
         db.commit()
         notify_dashboard()
         return {"message": "Dodano halę"}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -226,15 +251,13 @@ async def add_plc(config: PLCConfig, current_user: User = Depends(get_current_us
         db.add(new_line)
         db.commit()
         
-        # Start workera
-        loop = asyncio.get_event_loop()
-        settings = load_settings()
-        worker = PLCWorker(config, loop, settings.poll_rate)
-        worker.start()
-        workers.append(worker)
+        async with _workers_lock:
+            start_worker(config)
         
         notify_dashboard()
         return {"message": "Dodano sterownik"}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -243,7 +266,6 @@ async def add_plc(config: PLCConfig, current_user: User = Depends(get_current_us
 
 @app.put("/plcs/{plc_id}")
 async def update_plc(plc_id: str, config: PLCConfig, current_user: User = Depends(get_current_user)):
-    global workers
     db = SessionLocal()
     try:
         db_line = db.query(Line).filter(Line.plcId == plc_id).first()
@@ -262,19 +284,14 @@ async def update_plc(plc_id: str, config: PLCConfig, current_user: User = Depend
         db.commit()
         
         # Restart workera
-        target = next((w for w in workers if w.config.id == plc_id), None)
-        if target:
-            target.stop()
-            workers = [w for w in workers if w.config.id != plc_id]
-        
-        loop = asyncio.get_event_loop()
-        settings = load_settings()
-        new_worker = PLCWorker(config, loop, settings.poll_rate)
-        new_worker.start()
-        workers.append(new_worker)
+        async with _workers_lock:
+            await stop_worker(plc_id)
+            start_worker(config)
         
         notify_dashboard()
         return {"message": "Zaktualizowano sterownik"}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
@@ -283,30 +300,34 @@ async def update_plc(plc_id: str, config: PLCConfig, current_user: User = Depend
 
 @app.delete("/plcs/{plc_id}")
 async def delete_plc(plc_id: str, current_user: User = Depends(get_current_user)):
-    global workers
     db = SessionLocal()
     try:
         db_line = db.query(Line).filter(Line.plcId == plc_id).first()
         if not db_line:
             raise HTTPException(status_code=404, detail="Nie znaleziono PLC")
             
-        # 1. Zatrzymaj workera
-        target = next((w for w in workers if w.config.id == plc_id), None)
-        if target:
-            target.stop()
-            workers = [w for w in workers if w.config.id != plc_id]
-        
-        # 2. Usuń historię i linię
-        db.query(MachineStatusHistory).filter(MachineStatusHistory.lineId == db_line.id).delete()
-        db.query(ScrapEvent).filter(ScrapEvent.lineId == db_line.id).delete()
-        db.query(ProductionPlan).filter(ProductionPlan.lineId == db_line.id).delete()
-        db.query(DowntimeComment).filter(DowntimeComment.lineId == db_line.id).delete()
-        
-        db.delete(db_line)
-        db.commit()
-        
+        async with _workers_lock:
+            # 1. Zatrzymaj workera
+            stopped_config = await stop_worker(plc_id)
+            try:
+                # 2. Usuń historię i linię
+                db.query(MachineStatusHistory).filter(MachineStatusHistory.lineId == db_line.id).delete()
+                db.query(ScrapEvent).filter(ScrapEvent.lineId == db_line.id).delete()
+                db.query(ProductionPlan).filter(ProductionPlan.lineId == db_line.id).delete()
+                db.query(DowntimeComment).filter(DowntimeComment.lineId == db_line.id).delete()
+
+                db.delete(db_line)
+                db.commit()
+            except Exception:
+                # Linia zostaje w bazie, więc musi mieć kto ją odczytywać.
+                if stopped_config:
+                    start_worker(stopped_config)
+                raise
+
         notify_dashboard()
         return {"message": "Usunięto sterownik"}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))

@@ -63,13 +63,51 @@ def notify_dashboard(event_type: str, line_id: str):
         # Pool został zamknięty (shutdown w trakcie) — log i kontynuuj.
         print(f"notify {event_type} line={line_id}: executor shut down", flush=True)
 
+# Nazwy tagów porównujemy bez wielkości liter. Pierwsza znaleziona wygrywa.
+STATUS_TAGS = ("status", "state", "state2")
+SPEED_TAG = "speed"
+SCRAP_TAGS = ("scrap", "scrap_pulse")
+
+# Linia bez tagu statusu pracuje od tej prędkości (m/min).
+# Ta sama wartość co MIN_DISPLAY_SPEED w dashboard/src/lib/speed.ts.
+MIN_RUNNING_SPEED = 1.0
+
+
+def _is_on(value) -> bool:
+    return str(value).lower() in ("true", "1")
+
+
+def read_status_and_speed(cycle: dict, has_status_tag: bool):
+    """Zwraca (status, prędkość) z jednego odczytu; None oznacza brak danych.
+
+    `has_status_tag` odróżnia linię bez tagu statusu od nieudanego odczytu
+    tego tagu: tylko w pierwszym przypadku status wynika z prędkości.
+    """
+    by_name = {}
+    for name, value in cycle.items():
+        by_name.setdefault(name.lower(), value)
+
+    speed = by_name.get(SPEED_TAG)
+    if speed is not None:
+        # Prędkość nie może być ujemna — szum czujnika obcinamy do 0.0 przed
+        # deadbandem i zapisem do bazy (próg wyświetlania <1 to reguła dashboardu).
+        speed = max(0.0, float(speed))
+
+    status = next((_is_on(by_name[n]) for n in STATUS_TAGS if n in by_name), None)
+    if status is None and not has_status_tag and speed is not None:
+        status = speed >= MIN_RUNNING_SPEED
+    return status, speed
+
+
 class PLCWorker(threading.Thread):
     def __init__(self, config: PLCConfig, loop: asyncio.AbstractEventLoop, poll_rate: float = 1.0):
         super().__init__(daemon=True)
         self.config = config
         self.loop = loop
         self.poll_rate = poll_rate
-        self.running = True
+        # Event zamiast flagi, bo przerywa też czekanie między odczytami.
+        self._stop_requested = threading.Event()
+        self._has_status_tag = any(t.name.lower() in STATUS_TAGS for t in config.tags)
         self.client = snap7.client.Client()
         self.last_values = {}  # Cache dla mechanizmu publish-on-change
         self.line_internal_id = None
@@ -82,12 +120,10 @@ class PLCWorker(threading.Thread):
         """Próba połączenia ze sterownikiem PLC."""
         if not self.client.get_connected():
             try:
-                if self.config.ip == "127.0.0.1":
-                    self.client.set_param(snap7.types.RemotePort, 1102)
-                else:
-                    self.client.set_param(snap7.types.RemotePort, 102)
-                
-                self.client.connect(self.config.ip, self.config.rack, self.config.slot)
+                # Lokalny symulator słucha na 1102. Port trzeba podać tutaj, bo
+                # `connect` nadpisuje ten ustawiony wcześniej przez `set_param`.
+                port = 1102 if self.config.ip == "127.0.0.1" else 102
+                self.client.connect(self.config.ip, self.config.rack, self.config.slot, tcpport=port)
                 self.config.online = True
             except Exception as e:
                 self.config.online = False
@@ -145,6 +181,7 @@ class PLCWorker(threading.Thread):
                 db.query(Line).filter(Line.id == self.line_internal_id).update({"isOnline": self.config.online})
                 db.commit()
                 self.last_db_online_status = self.config.online
+                notify_dashboard("LINE_UPDATE", str(self.line_internal_id))
             except Exception as e:
                 print(f"DB STATUS UPDATE ERROR for {self.config.id}: {e}", flush=True)
                 db.rollback()
@@ -158,7 +195,7 @@ class PLCWorker(threading.Thread):
         w find_line_id/update_online_status/broadcast_update zabijał daemon-thread
         bez logu, a linia "zamarzała" w UI z ostatnim znanym stanem online=True.
         """
-        while self.running:
+        while not self._stop_requested.is_set():
             start_time = time.time()
             is_connected = False
             has_db_line = False
@@ -183,9 +220,13 @@ class PLCWorker(threading.Thread):
                             for tag in tags:
                                 bit_val = getattr(tag, 'bit', 0)
                                 val = decode_tag_value(raw_data, tag.offset - start, tag.type, bit_val)
+                                tag.value = val
                                 if val is not None:
-                                    tag.value = val
                                     current_cycle_values[tag.name] = val
+
+                        # Zatrzymany w trakcie odczytu: linię może już obsługiwać następca.
+                        if self._stop_requested.is_set():
+                            break
 
                         if has_db_line:
                             self.sync_cycle_to_db(current_cycle_values)
@@ -194,10 +235,10 @@ class PLCWorker(threading.Thread):
                     except Exception as e:
                         print(f"PLC READ ERROR for {self.config.id}: {e}", flush=True)
                         self.config.online = False
-                        try:
-                            self.client.disconnect()
-                        except Exception:
-                            pass
+                        self._disconnect()
+
+                if self._stop_requested.is_set():
+                    break
 
                 if has_db_line:
                     self.update_online_status()
@@ -224,25 +265,16 @@ class PLCWorker(threading.Thread):
             # Jeśli brak połączenia, czekaj dłużej (5s zamiast 1s)
             dynamic_poll = self.poll_rate if is_connected else 5.0
             sleep_time = max(0.1, dynamic_poll - elapsed)
-            time.sleep(sleep_time)
+            self._stop_requested.wait(sleep_time)
+
+        self._disconnect()
 
     def sync_cycle_to_db(self, current_cycle):
         """Atomowe zapisywanie stanu z całego cyklu odczytu."""
         db = SessionLocal()
         try:
             # 1. Sprawdzenie Statusu i Prędkości
-            new_status = None
-            for name in ['Status', 'status', 'state', 'state2']:
-                if name in current_cycle:
-                    new_status = str(current_cycle[name]).lower() in ['true', '1']
-                    break
-            
-            _speed_raw = current_cycle.get('Speed')
-            new_speed = _speed_raw if _speed_raw is not None else current_cycle.get('speed')
-            if new_speed is not None:
-                # Prędkość nie może być ujemna — szum czujnika obcinamy do 0.0 przed
-                # deadbandem i zapisem do bazy (próg wyświetlania <1 to reguła dashboardu).
-                new_speed = max(0.0, float(new_speed))
+            new_status, new_speed = read_status_and_speed(current_cycle, self._has_status_tag)
 
             # Pobieramy poprzednie wartości z cache
             old_status = self.last_values.get('status_cache')
@@ -281,8 +313,8 @@ class PLCWorker(threading.Thread):
             # 2. Obsługa Scrap (Edge Detection)
             scrap_added = False
             for tag_name, val in current_cycle.items():
-                if tag_name.lower() in ['scrap', 'scrap_pulse']:
-                    is_pulse = str(val).lower() in ['true', '1']
+                if tag_name.lower() in SCRAP_TAGS:
+                    is_pulse = _is_on(val)
                     cache_key = f"scrap_last_{tag_name}"
                     last_pulse = self.last_values.get(cache_key, False)
                     
@@ -314,7 +346,13 @@ class PLCWorker(threading.Thread):
         }
         asyncio.run_coroutine_threadsafe(ws_manager.broadcast(data), self.loop)
 
-    def stop(self):
-        self.running = False
-        if self.client.get_connected():
+    def _disconnect(self):
+        try:
             self.client.disconnect()
+        except Exception:
+            pass
+
+    def stop(self):
+        """Prosi wątek o zakończenie. Rozłącza się sam, bo klient snap7 nie jest
+        bezpieczny przy użyciu z dwóch wątków. Na koniec czekaj przez `join`."""
+        self._stop_requested.set()
