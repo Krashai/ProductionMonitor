@@ -26,7 +26,6 @@ class HallConfig(BaseModel):
 
 class GlobalSettings(BaseModel):
     poll_rate: float = 1.0  # seconds
-    admin_password_hash: Optional[str] = None # Składowane hasło admina
 
 class User(BaseModel):
     username: str

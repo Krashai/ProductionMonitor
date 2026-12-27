@@ -11,7 +11,8 @@ interface PageProps {
 
 export default async function PlanningLoginPage({ searchParams }: PageProps) {
   const params = await searchParams;
-  const hasError = params.error === 'invalid';
+  const isBlocked = params.error === 'blocked';
+  const hasError = isBlocked || params.error === 'invalid';
 
   return (
     <main className="min-h-screen flex items-center justify-center bg-slate-50/30 px-6 py-12">
@@ -49,7 +50,9 @@ export default async function PlanningLoginPage({ searchParams }: PageProps) {
                 id="login-error"
                 className="text-[10px] font-black text-rose-600 uppercase tracking-widest"
               >
-                Nieprawidłowe hasło — spróbuj ponownie
+                {isBlocked
+                  ? 'Za dużo nieudanych prób. Spróbuj za 5 minut'
+                  : 'Nieprawidłowe hasło — spróbuj ponownie'}
               </p>
             )}
 

@@ -14,15 +14,16 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'node:crypto';
+import { isUsableSessionSecret } from '@/lib/session-secret';
 
 export const PLANNING_COOKIE_NAME = 'planning_session';
 export const PLANNING_SESSION_DURATION_MS = 8 * 60 * 60 * 1000; // 8 godzin
 
 function getSecret(): string {
   const secret = process.env.PLANNING_SESSION_SECRET;
-  if (!secret || secret.length < 32) {
+  if (!isUsableSessionSecret(secret)) {
     throw new Error(
-      'PLANNING_SESSION_SECRET musi być ustawione (min. 32 znaki). Wygeneruj: `openssl rand -hex 32`.'
+      'PLANNING_SESSION_SECRET musi być ustawione (min. 32 znaki, inne niż w przykładzie). Wygeneruj: `openssl rand -hex 32`.'
     );
   }
   return secret;

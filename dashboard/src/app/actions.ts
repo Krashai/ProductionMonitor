@@ -34,7 +34,14 @@ export const getHallsWithLines = unstable_cache(
       include: {
         lines: {
           orderBy: { name: 'asc' },
-          include: {
+          // Ekrany są publiczne, więc jawna lista pól: bez adresów
+          // i tagów sterowników PLC.
+          select: {
+            id: true,
+            name: true,
+            plcId: true,
+            isOnline: true,
+            lastSeenAt: true,
             history: {
               orderBy: [
                 { time: 'desc' },
@@ -227,7 +234,12 @@ export async function getAllProductionPlans(from: Date, to: Date) {
 export async function getLines() {
   try {
     const lines = await prisma.line.findMany({
-      include: { hall: true }
+      select: {
+        id: true,
+        name: true,
+        hallId: true,
+        hall: { select: { name: true } },
+      },
     });
     console.log(`Fetched ${lines.length} lines for dropdown.`);
     return JSON.parse(JSON.stringify(lines));

@@ -6,16 +6,18 @@ services:
     build: ./gateway/backend
     container_name: pm-gateway-backend
     ports:
-      - "8000:8000"
+      - "${GATEWAY_BIND_IP:-0.0.0.0}:8000:8000"
     volumes:
       - ./gateway/backend/config:/app/config
       - ./gateway/backend/app:/app/app
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
     environment:
-      - DATABASE_URL=postgresql://user:password@dashboard-db:5432/line_gantt
+      - DATABASE_URL=postgresql://user:${DB_PASSWORD}@dashboard-db:5432/line_gantt
       - TZ=Europe/Warsaw
-      - NOTIFY_TOKEN=${NOTIFY_TOKEN:-change-me-in-production}
+      - NOTIFY_TOKEN=${NOTIFY_TOKEN:?NOTIFY_TOKEN musi być ustawione w .env (openssl rand -hex 32)}
+      - GATEWAY_ADMIN_PASSWORD=${GATEWAY_ADMIN_PASSWORD:?GATEWAY_ADMIN_PASSWORD musi być ustawione w .env}
+      - GATEWAY_SECRET_KEY=${GATEWAY_SECRET_KEY:?GATEWAY_SECRET_KEY musi być ustawione w .env (openssl rand -hex 32)}
     depends_on:
       dashboard-db-init:
         condition: service_completed_successfully
@@ -27,7 +29,7 @@ services:
     build: ./gateway/frontend
     container_name: pm-gateway-frontend
     ports:
-      - "3000:80"
+      - "${GATEWAY_BIND_IP:-0.0.0.0}:3000:80"
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -45,12 +47,14 @@ services:
     container_name: pm-dashboard-db
     environment:
       POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
+      # Działa tylko przy tworzeniu bazy. W istniejącej zmień hasło przez ALTER USER.
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD musi być ustawione w .env (openssl rand -hex 24)}
       POSTGRES_DB: line_gantt
       TS_TUNE: "off"
       TZ: Europe/Warsaw
     ports:
-      - "5432:5432"
+      # Tylko z hosta. Kontenery łączą się przez sieć Dockera.
+      - "127.0.0.1:5432:5432"
     volumes:
       - dashboard_pgdata:/var/lib/postgresql/data
       - /etc/localtime:/etc/localtime:ro
@@ -75,7 +79,7 @@ services:
       dashboard-db:
         condition: service_healthy
     environment:
-      - DATABASE_URL=postgresql://user:password@dashboard-db:5432/line_gantt
+      - DATABASE_URL=postgresql://user:${DB_PASSWORD}@dashboard-db:5432/line_gantt
     networks:
       - prod_net
     volumes:
@@ -94,10 +98,10 @@ services:
     ports:
       - "3001:3000"
     environment:
-      - DATABASE_URL=postgresql://user:password@dashboard-db:5432/line_gantt
+      - DATABASE_URL=postgresql://user:${DB_PASSWORD}@dashboard-db:5432/line_gantt
       - NODE_ENV=production
       - TZ=Europe/Warsaw
-      - NOTIFY_TOKEN=${NOTIFY_TOKEN:-change-me-in-production}
+      - NOTIFY_TOKEN=${NOTIFY_TOKEN:?NOTIFY_TOKEN musi być ustawione w .env (openssl rand -hex 32)}
       # Hasło i sekret sesji /planning ładowane z .env (patrz .env.example).
       # Brak wartości w .env → docker compose przerwie z czytelnym błędem.
       - PLANNING_PASSWORD=${PLANNING_PASSWORD:?PLANNING_PASSWORD musi być ustawione w .env}
