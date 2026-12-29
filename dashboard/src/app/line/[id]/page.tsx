@@ -4,7 +4,7 @@ import { LineDiagnostics } from "@/components/LineDiagnostics";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { subHours, format } from "date-fns";
-import { StatusBadge } from "@/components/StatusBadge";
+import { LineStatus } from "@/components/LineStatus";
 
 // Dynamiczny render: każde wywołanie (w tym router.refresh() po evencie SSE)
 // musi przejść przez tę funkcję ponownie, żeby pobrać świeże dane PLC.
@@ -42,7 +42,11 @@ export default async function LineDetailsPage({ params }: Props) {
             </Link>
             <div className="flex items-center gap-4 text-left">
               <h1 className="text-3xl font-black text-slate-900 tracking-tighter uppercase leading-none">{line.name}</h1>
-              <StatusBadge status={latestStatus} className="py-1 px-3 text-[10px]" />
+              <LineStatus
+                status={latestStatus}
+                isOnline={line.isOnline}
+                lastSeenAt={line.lastSeenAt?.toISOString() ?? null}
+              />
             </div>
           </div>
 

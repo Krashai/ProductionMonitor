@@ -19,12 +19,17 @@ async function main() {
   console.log(`🚀 Rozpoczynam przywracanie ${halls.length} hal i ${plcs.length} linii...`);
 
   // 1. Przywracanie Hal
+  const hallIds = new Map<string, string>();
   for (const hallData of halls) {
-    const hall = await prisma.hall.upsert({
-      where: { id: hallData.id },
-      update: { name: hallData.name },
-      create: { id: hallData.id, name: hallData.name },
+    // Szukamy po nazwie, bo seed tworzy te same hale z innym id,
+    // a nazwa musi być unikalna.
+    const existing = await prisma.hall.findFirst({
+      where: { name: { equals: hallData.name, mode: 'insensitive' } },
     });
+    const hall =
+      existing ??
+      (await prisma.hall.create({ data: { id: hallData.id, name: hallData.name } }));
+    hallIds.set(hallData.id, hall.id);
     console.log(`✅ Przywrócono halę: ${hall.name} (${hall.id})`);
   }
 
@@ -34,7 +39,7 @@ async function main() {
       where: { plcId: plcData.id },
       update: {
         name: plcData.name,
-        hallId: plcData.hall_id,
+        hallId: hallIds.get(plcData.hall_id) ?? plcData.hall_id,
         ip: plcData.ip,
         rack: plcData.rack,
         slot: plcData.slot,
@@ -45,7 +50,7 @@ async function main() {
       create: {
         plcId: plcData.id,
         name: plcData.name,
-        hallId: plcData.hall_id,
+        hallId: hallIds.get(plcData.hall_id) ?? plcData.hall_id,
         ip: plcData.ip,
         rack: plcData.rack,
         slot: plcData.slot,

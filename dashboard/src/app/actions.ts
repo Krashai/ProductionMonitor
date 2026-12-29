@@ -5,8 +5,10 @@ import { revalidatePath, revalidateTag, unstable_cache } from 'next/cache';
 import { format } from 'date-fns';
 import {
   computeLineReport,
+  findIncidents,
   aggregatePlannedLines,
   buildHealthDistribution,
+  type Incident,
   type LineComputed,
 } from '@/lib/reporting/oee';
 import type {
@@ -475,6 +477,22 @@ function toLineStats(computed: LineComputed): ReportingLineStats {
   };
 }
 
+/** Tyle historii trzyma baza, patrz `prisma/init_timescale.sql`. */
+const HISTORY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Raport okresu, którego nie da się ocenić: bez planu i bez wyniku. */
+function emptyLineReport(from: Date, to: Date): LineComputed {
+  return computeLineReport({
+    from,
+    to,
+    now: to,
+    plans: [],
+    history: [],
+    priorStatus: false,
+    scrapCount: 0,
+  });
+}
+
 /**
  * Pobiera dane raportowe dla wszystkich hal w podanym zakresie czasu
  */
@@ -483,6 +501,9 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
     const duration = to.getTime() - from.getTime();
     const prevFrom = new Date(from.getTime() - duration);
     const prevTo = new Date(to.getTime() - duration);
+    // Bez pełnej historii poprzedni okres wyglądałby jak same postoje,
+    // a raport pokazywałby fałszywą poprawę.
+    const hasPrevHistory = prevFrom.getTime() >= Date.now() - HISTORY_RETENTION_MS;
 
     const halls = await prisma.hall.findMany({
       include: {
@@ -508,16 +529,17 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
         name: string;
         current: LineComputed;
         prev: LineComputed;
-        incidents: Array<{ startTime: Date; endTime: Date; durationMs: number }>;
+        incidents: Incident[];
         comments: typeof hall.lines[number]['comments'];
       };
 
       const enriched: LineWithStats[] = await Promise.all(
         hall.lines.map(async (line) => {
-          const [current, prev, incidents] = await Promise.all([
+          const [{ report: current, incidents }, { report: prev }] = await Promise.all([
             getLineStats(line.id, from, to),
-            getLineStats(line.id, prevFrom, prevTo),
-            getLineIncidents(line.id, from, to),
+            hasPrevHistory
+              ? getLineStats(line.id, prevFrom, prevTo)
+              : { report: emptyLineReport(prevFrom, prevTo) },
           ]);
           return {
             id: line.id,
@@ -567,11 +589,10 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
         .slice(0, 3)
         .filter(l => l.downtimeMs > 0);
 
-      // Lider Odrzutów — tylko linie, które w ogóle miały zlecenia
-      // w tym oknie. Inaczej linia bez planu i zerowym scrapem może
-      // wygrać tę kategorię remisem, co jest mylące.
+      // Lider Odrzutów — tylko linie z odrzutami. Inaczej przy samych
+      // zerach wygrywałaby przypadkowa linia.
       const topScrapCandidate = [...lineReports]
-        .filter(l => l.stats.hasPlan)
+        .filter(l => l.stats.scrapCount > 0)
         .sort((a, b) => b.stats.scrapCount - a.stats.scrapCount)[0];
 
       return {
@@ -687,154 +708,64 @@ async function getHallHourlyActivity(hallId: string, from: Date, to: Date) {
 }
 
 /**
- * Loads the raw data needed by {@link computeLineReport} and delegates
- * the actual math to the pure module in `@/lib/reporting/oee`. Keeping
- * the SQL here and the arithmetic there lets the calculation be unit
- * tested without a database.
+ * Wczytuje dane linii i przekazuje je do czystych funkcji z
+ * `@/lib/reporting/oee`. SQL jest tutaj, a obliczenia tam, dzięki czemu
+ * da się je testować bez bazy.
  *
- * Query plan per call: one `findMany` for plans, one `findFirst` for
- * the prior status sample, one `findMany` for in-window history, one
- * `count` for scrap — four round-trips, all run in parallel where
- * possible. This replaces the previous N-plans raw-SQL loop.
+ * Odrzuty liczymy z całego okresu, także poza planem: w trybie bez planów
+ * inaczej raport zawsze pokazywałby 0.
  */
-async function getLineStats(lineId: string, from: Date, to: Date): Promise<LineComputed> {
+async function getLineStats(
+  lineId: string,
+  from: Date,
+  to: Date
+): Promise<{ report: LineComputed; incidents: Incident[] }> {
   const now = new Date();
   const upperBound = new Date(Math.min(to.getTime(), now.getTime()));
 
-  // Plans must load first — scrap clipping uses their bounds.
-  const plans = await prisma.productionPlan.findMany({
-    where: {
-      lineId,
-      startTime: { lt: upperBound },
-      endTime: { gt: from },
-    },
-    select: { startTime: true, endTime: true },
-  });
-
-  // No plan overlap → short-circuit via the pure module so we don't
-  // hit the DB for history or scrap we'd never use.
-  if (plans.length === 0) {
-    return computeLineReport({
-      from,
-      to,
-      now,
-      plans: [],
-      history: [],
-      priorStatus: false,
-      scrapCount: 0,
-    });
-  }
-
-  // Clip plan ranges to the computable window for scrap filtering.
-  const clippedPlans = plans
-    .map(p => ({
-      start: new Date(Math.max(p.startTime.getTime(), from.getTime())),
-      end: new Date(Math.min(p.endTime.getTime(), upperBound.getTime())),
-    }))
-    .filter(p => p.end > p.start);
-
-  const [priorSample, history, scrapCount] = await Promise.all([
-    prisma.machineStatusHistory.findFirst({
-      where: { lineId, time: { lt: from } },
-      orderBy: { time: 'desc' },
-      select: { status: true },
+  const [plans, scrapCount] = await Promise.all([
+    prisma.productionPlan.findMany({
+      where: {
+        lineId,
+        startTime: { lt: upperBound },
+        endTime: { gt: from },
+      },
+      select: { startTime: true, endTime: true },
     }),
-    prisma.machineStatusHistory.findMany({
+    prisma.scrapEvent.count({
       where: { lineId, time: { gte: from, lte: upperBound } },
-      orderBy: { time: 'asc' },
-      select: { time: true, status: true },
     }),
-    clippedPlans.length > 0
-      ? prisma.scrapEvent.count({
-          where: {
-            lineId,
-            OR: clippedPlans.map(p => ({ time: { gte: p.start, lte: p.end } })),
-          },
-        })
-      : Promise.resolve(0),
   ]);
 
-  return computeLineReport({
+  // Bez planu nie ma czego oceniać, więc nie pobieramy historii.
+  const [priorSample, history] =
+    plans.length === 0
+      ? [null, []]
+      : await Promise.all([
+          prisma.machineStatusHistory.findFirst({
+            where: { lineId, time: { lt: from } },
+            orderBy: { time: 'desc' },
+            select: { status: true },
+          }),
+          prisma.machineStatusHistory.findMany({
+            where: { lineId, time: { gte: from, lte: upperBound } },
+            orderBy: { time: 'asc' },
+            select: { time: true, status: true },
+          }),
+        ]);
+
+  const input = {
     from,
     to,
     now,
-    plans: plans.map(p => ({ startTime: p.startTime, endTime: p.endTime })),
-    history: history.map(h => ({ time: h.time, status: h.status })),
+    plans,
+    history,
     priorStatus: priorSample?.status ?? false,
-    scrapCount,
-  });
-}
-
-/**
- * Pomocnicza funkcja do wykrywania incydentów (TYLKO W TRAKCIE PLANU)
- */
-async function getLineIncidents(lineId: string, from: Date, to: Date) {
-  const THRESHOLD_SECONDS = 10 * 60; // 10 minut
-  const now = new Date();
-
-  // Pobieramy plany
-  const plans = await prisma.productionPlan.findMany({
-    where: {
-      lineId,
-      startTime: { lt: to },
-      endTime: { gt: from },
-    }
-  });
-
-  const allIncidents: any[] = [];
-
-  for (const p of plans) {
-    const pStart = new Date(Math.max(p.startTime.getTime(), from.getTime()));
-    const pEnd = new Date(Math.min(p.endTime.getTime(), to.getTime(), now.getTime()));
-    
-    if (pEnd <= pStart) continue;
-
-    const incidents = await prisma.$queryRaw<any[]>`
-      WITH bounds AS (
-        SELECT ${pStart}::timestamptz as start_time, ${pEnd}::timestamptz as end_time
-      ),
-      initial_state AS (
-        SELECT status
-        FROM machine_status_history
-        WHERE "lineId" = ${lineId} AND "time" < (SELECT start_time FROM bounds)
-        ORDER BY "time" DESC
-        LIMIT 1
-      ),
-      timeline AS (
-        SELECT (SELECT start_time FROM bounds) as time, COALESCE((SELECT status FROM initial_state), false) as status
-        UNION ALL
-        SELECT "time", status
-        FROM machine_status_history
-        WHERE "lineId" = ${lineId} 
-          AND "time" >= (SELECT start_time FROM bounds) 
-          AND "time" <= (SELECT end_time FROM bounds)
-        UNION ALL
-        SELECT (SELECT end_time FROM bounds) as time, true as status
-      )
-      SELECT 
-        time as "startTime",
-        next_time as "endTime",
-        duration * 1000 as "durationMs"
-      FROM (
-        SELECT 
-          time,
-          status,
-          LEAD(time) OVER (ORDER BY time) as next_time,
-          EXTRACT(EPOCH FROM (LEAD(time) OVER (ORDER BY time) - time)) as duration
-        FROM timeline
-      ) sub
-      WHERE status = false 
-        AND duration >= ${THRESHOLD_SECONDS};
-    `;
-    
-    allIncidents.push(...incidents.map(inc => ({
-      startTime: new Date(inc.startTime),
-      endTime: new Date(inc.endTime),
-      durationMs: Number(inc.durationMs)
-    })));
-  }
-
-  return allIncidents;
+  };
+  return {
+    report: computeLineReport({ ...input, scrapCount }),
+    incidents: findIncidents(input),
+  };
 }
 
 // ─── Import planu produkcji z Excela ─────────────────────────────────────────
