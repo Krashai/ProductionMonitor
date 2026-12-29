@@ -27,3 +27,6 @@ __pycache__/
 *$py.class
 venv/
 .venv/
+
+# Kopie bazy i .env tworzone przez update.sh
+kopie/
