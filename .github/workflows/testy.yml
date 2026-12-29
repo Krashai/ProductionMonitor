@@ -64,3 +64,24 @@ jobs:
           cache-dependency-path: gateway/frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  # Produkcja działa na Raspberry Pi, więc obrazy budujemy na procesorze ARM.
+  obrazy-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: pm
+      # docker compose wymaga tych zmiennych już przy budowie. Wartości są zmyślone.
+      DB_PASSWORD: test
+      NOTIFY_TOKEN: test
+      GATEWAY_ADMIN_PASSWORD: test
+      GATEWAY_SECRET_KEY: test
+      PLANNING_PASSWORD: test
+      PLANNING_SESSION_SECRET: test
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build
+      - name: Biblioteka snap7 ładuje się w obrazie gatewaya
+        run: docker run --rm pm-gateway-backend python -c "import snap7; snap7.client.Client()"
+      - name: Konfiguracja nginx panelu jest poprawna
+        run: docker run --rm --add-host gateway-backend:127.0.0.1 pm-gateway-frontend nginx -t
