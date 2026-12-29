@@ -160,7 +160,8 @@ class PLCWorker(threading.Thread):
         db = SessionLocal()
         try:
             db.query(Line).filter(Line.id == self.line_internal_id).update(
-                {"lastSeenAt": datetime.now(timezone.utc)}
+                # Kolumna nie ma strefy, a dashboard czyta ją jako UTC.
+                {"lastSeenAt": datetime.now(timezone.utc).replace(tzinfo=None)}
             )
             db.commit()
             self._last_seen_written_at = now

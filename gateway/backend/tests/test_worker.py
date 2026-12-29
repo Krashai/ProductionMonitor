@@ -4,10 +4,11 @@ import struct
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -166,6 +167,19 @@ class WorkerThreadTest(DatabaseTestCase):
         self.plc.memory = bytearray(struct.pack(">f", float("nan")))
         self.wait_until(lambda: config.tags[0].value is None)
         self.assertEqual(self.history(), [(True, 80.0)])
+
+    def test_ostatni_sygnal_jest_zapisany_w_utc_bez_strefy(self):
+        # Kolumna nie ma strefy. Wartość ze strefą Postgres przeliczyłby na swój
+        # czas lokalny, a dashboard czyta ją jako UTC.
+        saved = []
+        event.listen(self.Session, "do_orm_execute", lambda state: saved.append(state.statement))
+        with patch.object(worker_module, "datetime", wraps=datetime) as clock:
+            clock.now.side_effect = lambda tz=None: datetime(2026, 7, 1, 12, 0, tzinfo=tz)
+            worker = PLCWorker(make_config(("status", "BOOL", 0)), None)
+            worker.line_internal_id = "line-1"
+            worker.touch_last_seen()
+        value = saved[0].compile().params["lastSeenAt"]
+        self.assertEqual(value, datetime(2026, 7, 1, 12, 0))
 
     def test_utrata_polaczenia_powiadamia_dashboard(self):
         self.start(make_config(("status", "BOOL", 0)))

@@ -12,6 +12,7 @@
  */
 
 import { prisma } from '@/lib/prisma';
+import { emitRealtimeEvent } from '@/lib/events';
 import { revalidatePath, revalidateTag, unstable_cache } from 'next/cache';
 
 export type AppMode = 'PLAN_MODE' | 'NO_PLAN_MODE';
@@ -36,23 +37,29 @@ export function isAppMode(value: unknown): value is AppMode {
   return typeof value === 'string' && (APP_MODES as readonly string[]).includes(value);
 }
 
-/**
- * Odczyt aktualnego trybu z bazy (cache'owany). Każdy błąd DB degraduje
- * do DEFAULT_MODE — wallboard nigdy nie może paść przez ustawienia.
- */
-export const getAppMode = unstable_cache(
+// Błąd bazy musi stąd wyjść jako wyjątek: zwrócony tryb domyślny zostałby
+// w pamięci podręcznej aż do następnego zapisu ustawień.
+const readAppMode = unstable_cache(
   async (): Promise<AppMode> => {
-    try {
-      const row = await prisma.appSetting.findUnique({ where: { key: MODE_KEY } });
-      return isAppMode(row?.value) ? row.value : DEFAULT_MODE;
-    } catch (error) {
-      console.error('getAppMode: nie udało się odczytać trybu, używam domyślnego.', error);
-      return DEFAULT_MODE;
-    }
+    const row = await prisma.appSetting.findUnique({ where: { key: MODE_KEY } });
+    return isAppMode(row?.value) ? row.value : DEFAULT_MODE;
   },
   ['app-mode'],
   { tags: [SETTINGS_TAG] }
 );
+
+/**
+ * Odczyt aktualnego trybu z bazy (cache'owany). Każdy błąd DB degraduje
+ * do DEFAULT_MODE — wallboard nigdy nie może paść przez ustawienia.
+ */
+export async function getAppMode(): Promise<AppMode> {
+  try {
+    return await readAppMode();
+  } catch (error) {
+    console.error('getAppMode: nie udało się odczytać trybu, używam domyślnego.', error);
+    return DEFAULT_MODE;
+  }
+}
 
 /**
  * Zapis trybu (upsert) + unieważnienie cache i odświeżenie monitora.
@@ -71,4 +78,5 @@ export async function setAppMode(mode: AppMode): Promise<void> {
 
   revalidateTag(SETTINGS_TAG);
   revalidatePath('/');
+  emitRealtimeEvent({ type: 'REVALIDATE', timestamp: new Date().toISOString() });
 }

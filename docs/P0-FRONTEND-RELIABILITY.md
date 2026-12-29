@@ -34,7 +34,7 @@ Wszystkie poprawki adresują problemy wykryte w analizie „niezawodności odczy
 - Trailing-edge debounce (500 ms) zamiast throttle — zawsze refreshujemy po **ostatnim** evencie w oknie.
 - Hook eksportuje `{ status, lastEventAt }` dla wskaźnika statusu.
 - Wymuszony `router.refresh()` na każdym (re)connect.
-- Zachowano 60s fallback polling interval.
+- Zachowano 60s fallback polling interval. (Później skrócono do 15 s, bo sygnał życia linii nie wysyła zdarzeń).
 
 ### Co testować
 - Zatrzymaj dashboard server na 30s, wznów → klient sam wraca do `connected`.
@@ -126,11 +126,11 @@ Jeśli podczas przerwy w połączeniu gateway wysłał event, klient go przegapi
 ### Poprawka
 - Gateway frontend: `usePLCWebsocket(handleUpdate, handleReconnect)`. `handleReconnect` woła `fetchPlcs()` — świeży snapshot z API po każdym (re)connect.
 - Dashboard: analogicznie, `router.refresh()` na każdym connect SSE.
-- Dodatkowo **fallback polling co 60 s** jako safety net — nawet jeśli WS/SSE raportuje „żywe", ale nie dostarcza danych (np. bug po stronie serwera), UI i tak zrefreshuje się co minutę.
+- Dodatkowo **fallback polling co 15 s** jako safety net — nawet jeśli WS/SSE raportuje „żywe", ale nie dostarcza danych (np. bug po stronie serwera), UI i tak zrefreshuje się najpóźniej po 15 s.
 
 ### Co testować
 - Odłącz klienta od sieci, zmień stan PLC w bazie ręcznie, przywróć sieć → klient musi pokazać nowy stan (bez F5).
-- Zostaw kartę na 2 min bez żadnego ruchu → fallback poll zrefreshuje (Network tab: zapytanie co 60s).
+- Zostaw kartę na 2 min bez żadnego ruchu → fallback poll zrefreshuje (Network tab: zapytanie co 15s).
 
 ---
 
@@ -192,7 +192,7 @@ Proponowana sekwencja do sprawdzenia całości:
 6. **Burst events**: wymuś 5 zmian w PLC w 200 ms → dashboard pokazuje ostatni stan (debounce), nie 5 kolejnych refreshów.
 7. **Stale cache**: zmień PLC przez gateway → pierwszy refresh dashboardu już pokazuje nowy stan (nie potrzeba drugiego).
 8. **Spoof notify**: `curl` do `/api/notify` bez tokenu → 401.
-9. **Fallback poll**: w DevTools zablokuj `/api/events` → w ciągu 60 s i tak jest refresh danych (polling safety net).
+9. **Fallback poll**: w DevTools zablokuj `/api/events` → w ciągu 15 s i tak jest refresh danych (polling safety net).
 
 ## Notatki operacyjne
 

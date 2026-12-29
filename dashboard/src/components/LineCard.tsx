@@ -1,13 +1,14 @@
 'use client';
 
-import { useEffect, useState } from "react";
 import { StatusBadge } from "./StatusBadge";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { Unplug } from "lucide-react";
 import type { AppMode } from "@/lib/settings";
-import { deriveLineVisualState, type LineVisualVariant } from "@/lib/line-visual-state";
+import { deriveLineVisualState } from "@/lib/line-visual-state";
+import { accentForVariant } from "@/lib/line-accent";
 import { displaySpeed } from "@/lib/speed";
+import { useLineStaleness } from "@/hooks/useLineStaleness";
 
 interface LineCardProps {
   mode: AppMode;
@@ -23,30 +24,6 @@ interface LineCardProps {
   };
 }
 
-// Po 30s ciszy z gateway uznajemy linię za offline niezależnie od isOnline.
-// Worker zapisuje heartbeat co 10s (touch_last_seen), więc 30s = 3 stracone heartbeaty.
-// Chroni przed "gateway-down" pokazującym stare wartości jako żywe.
-const STALE_THRESHOLD_MS = 30_000;
-
-// Akcent kafelka — wspólny dla obu trybów. Pochodzi z wariantu wizualnego,
-// żeby PLAN_MODE i NO_PLAN_MODE mapowały na te same klasy Tailwind.
-type Accent = 'green' | 'alarm' | 'neutral' | 'offline';
-
-function accentForVariant(variant: LineVisualVariant): Accent {
-  switch (variant) {
-    case 'offline':
-      return 'offline';
-    case 'plan-working':
-    case 'no-plan-running':
-      return 'green';
-    case 'plan-alarm':
-      return 'alarm';
-    case 'plan-idle':
-    case 'no-plan-stopped':
-      return 'neutral';
-  }
-}
-
 export function LineCard({ line, mode }: LineCardProps) {
   const latest = line.history[0];
   const currentStatus = latest?.status;
@@ -57,22 +34,7 @@ export function LineCard({ line, mode }: LineCardProps) {
   const activePlan = line.plans[0];
   const hasActivePlan = !!activePlan;
 
-  // Tick co 5s żeby badge przeszedł w "offline" automatycznie po przekroczeniu
-  // progu, nawet bez router.refresh() (np. gateway umarł i przestał wysyłać eventy).
-  // SSR + hydration: initial state = false (mamy świeże dane), useEffect ustawia
-  // poprawną wartość po mount — unika hydration mismatch z Date.now().
-  const [isStale, setIsStale] = useState(false);
-
-  useEffect(() => {
-    const lastSeenMs = line.lastSeenAt ? new Date(line.lastSeenAt).getTime() : 0;
-    const check = () => {
-      setIsStale(!lastSeenMs || Date.now() - lastSeenMs > STALE_THRESHOLD_MS);
-    };
-    check();
-    const interval = setInterval(check, 5_000);
-    return () => clearInterval(interval);
-  }, [line.lastSeenAt]);
-
+  const isStale = useLineStaleness(line.lastSeenAt);
   const isOffline = !line.isOnline || isStale;
 
   const { variant } = deriveLineVisualState({

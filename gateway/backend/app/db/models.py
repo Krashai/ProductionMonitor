@@ -23,9 +23,10 @@ class Line(Base):
     name = Column(String, nullable=False)
     isOnline = Column("isOnline", Boolean, default=False, nullable=False)
     # Heartbeat workera. Dashboard używa do wykrycia "gateway down":
-    # jeśli now() - lastSeenAt > 30s, UI traktuje linię jako offline
+    # jeśli now() - lastSeenAt > 60s, UI traktuje linię jako offline
     # niezależnie od isOnline (gateway-down nie ma jak zresetować flagi).
-    lastSeenAt = Column("lastSeenAt", DateTime(timezone=True), nullable=True)
+    # Zawsze UTC, bez strefy, tak jak zapisuje daty Prisma.
+    lastSeenAt = Column("lastSeenAt", DateTime, nullable=True)
 
     # Connection settings
     ip = Column(String, default="127.0.0.1", nullable=False)
