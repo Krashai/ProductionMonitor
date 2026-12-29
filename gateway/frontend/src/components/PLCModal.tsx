@@ -83,9 +83,7 @@ const PLCModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, initialData }) 
   };
 
   const updateTag = (index: number, field: keyof Tag, value: string | number | boolean) => {
-    const newTags = [...tags];
-    newTags[index] = { ...newTags[index], [field]: value };
-    setTags(newTags);
+    setTags(prev => prev.map((tag, i) => (i === index ? { ...tag, [field]: value } : tag)));
   };
 
   const handleCsvImport = (e: React.ChangeEvent<HTMLInputElement>) => {

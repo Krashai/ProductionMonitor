@@ -12,7 +12,7 @@ export default defineConfig({
     jsx: { runtime: 'automatic' },
   },
   test: {
-    include: ['src/lib/**/*.test.ts', 'src/components/**/*.test.tsx'],
+    include: ['src/lib/**/*.test.ts', 'src/app/**/*.test.ts', 'src/components/**/*.test.tsx'],
     environment: 'node',
   },
 });

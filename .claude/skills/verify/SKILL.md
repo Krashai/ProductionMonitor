@@ -29,7 +29,7 @@ Obejrzyj zmienione strony w przeglądarce (Playwright) i sprawdź konsolę oraz 
 - Wallboard wisi na ekranach hali, więc sprawdź 1920×1080 i odświeżanie bez przeładowania strony. Zdarzenie wyślesz tak: `curl -X POST localhost:3100/api/notify -H 'X-Notify-Token: test' -H 'Content-Type: application/json' -d '{"type":"REVALIDATE"}'`.
 - Daty są zapisywane w UTC, a pokazywane w czasie `Europe/Warsaw`.
 
-Gateway uruchomisz na tej samej bazie: w `gateway/backend` ustaw `DATABASE_URL` podany przez skrypt, `GATEWAY_ADMIN_PASSWORD=test` i `GATEWAY_SECRET_KEY` (min. 32 znaki), potem uruchom `uvicorn app.main:app --port 8000`. Linie testowe mają adres `127.0.0.1`, więc komunikaty o odrzuconym połączeniu są normalne. Nie używaj adresów z `config/settings.json.bak`: to prawdziwe sterowniki.
+Gateway uruchomisz na tej samej bazie: w `gateway/backend` ustaw `DATABASE_URL` podany przez skrypt, `GATEWAY_ADMIN_PASSWORD=test` i `GATEWAY_SECRET_KEY` (min. 32 znaki), potem uruchom `uvicorn app.main:app --port 8000`. Linie testowe mają adres `127.0.0.1`, więc komunikaty o odrzuconym połączeniu są normalne. Odczyt sprawdzisz symulatorem: `snap7.server.Server` z zarejestrowanym blokiem DB, uruchomiony przez `start(1102)`. Blok ustaw dokładnie tak długi, jak wymagają tagi, bo sterownik odrzuca odczyt poza końcem. Nie używaj adresów z `config/settings.json.bak`: to prawdziwe sterowniki.
 
 ## 3. Próba zepsucia
 

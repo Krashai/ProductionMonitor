@@ -14,7 +14,7 @@ class ComputeReadWindowTest(unittest.TestCase):
         tags = [tag("speed", "REAL", 1004), tag("status", "BOOL", 1026)]
         start, length = compute_read_window(tags)
         self.assertEqual(start, 1004)
-        self.assertEqual(length, 1030 - 1004)
+        self.assertEqual(length, 1027 - 1004)  # BOOL zajmuje jeden bajt
 
     def test_single_tag_covers_its_own_size(self):
         start, length = compute_read_window([tag("speed", "REAL", 24)])

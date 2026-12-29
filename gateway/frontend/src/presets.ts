@@ -13,7 +13,8 @@ export const PLC_PRESETS: TagPreset[] = [
     tags: [
       { name: 'status', db: 1, offset: 0, bit: 0, type: 'BOOL' },
       { name: 'speed', db: 1, offset: 2, type: 'REAL' },
-      { name: 'scrap', db: 1, offset: 6, type: 'INT' },
+      // Gateway liczy impulsy (zbocze 0 -> 1), a nie przyrost licznika.
+      { name: 'scrap', db: 1, offset: 6, bit: 0, type: 'BOOL' },
     ],
   },
   {
