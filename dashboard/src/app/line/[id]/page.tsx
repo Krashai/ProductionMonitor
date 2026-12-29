@@ -65,6 +65,7 @@ export default async function LineDetailsPage({ params }: Props) {
           initialComments={line.comments}
           from={from.toISOString()}
           to={to.toISOString()}
+          lastSeenAt={line.lastSeenAt?.toISOString() ?? null}
         />
       </div>
     </main>

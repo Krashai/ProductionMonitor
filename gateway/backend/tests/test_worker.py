@@ -4,11 +4,11 @@ import struct
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -95,6 +95,10 @@ class DatabaseTestCase(unittest.TestCase):
         with self.Session() as db:
             return db.get(Line, "line-1").isOnline
 
+    def connection_history(self):
+        with self.Session() as db:
+            return [(h.isOnline, h.status) for h in db.query(MachineStatusHistory).order_by(text("rowid"))]
+
 
 class StatusAndSpeedTest(DatabaseTestCase):
     def sync(self, config, *cycles):
@@ -131,7 +135,7 @@ class StatusAndSpeedTest(DatabaseTestCase):
             self.assertEqual(db.query(ScrapEvent).count(), 1)
 
 
-class WorkerThreadTest(DatabaseTestCase):
+class ThreadTestCase(DatabaseTestCase):
     def start(self, config):
         worker = PLCWorker(config, None, poll_rate=0.05)
         self.addCleanup(worker.join, 5)
@@ -146,6 +150,8 @@ class WorkerThreadTest(DatabaseTestCase):
             threading.Event().wait(0.02)
         self.fail("warunek nie zaszedł w 4 s")
 
+
+class WorkerThreadTest(ThreadTestCase):
     def test_odczyt_do_ostatniego_bajtu_bloku(self):
         self.plc.memory = bytearray(struct.pack(">f", 80.0) + b"\x01")
         self.start(make_config(("speed", "REAL", 0), ("status", "BOOL", 4)))
@@ -201,6 +207,80 @@ class WorkerThreadTest(DatabaseTestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(self.history(), [])
         self.assertFalse(self.is_online())
+
+
+class ConnectionLossTest(ThreadTestCase):
+    def setUp(self):
+        super().setUp()
+        self.plc.memory = bytearray(struct.pack(">f", 80.0))
+        self.config = make_config(("speed", "REAL", 0))
+
+    def disconnect_plc(self):
+        self.plc.reachable = False
+        self.plc.memory = bytearray()
+
+    def reconnect_plc(self):
+        self.plc.memory = bytearray(struct.pack(">f", 80.0))
+        self.plc.reachable = True
+
+    def test_utrata_polaczenia_trafia_do_historii_z_chwila_utraty(self):
+        with patch.object(worker_module, "NO_DATA_AFTER_SECONDS", 0.3), \
+                patch.object(worker_module, "RECONNECT_SECONDS", 0.05):
+            self.start(self.config)
+            self.wait_until(lambda: self.connection_history() == [(True, True)])
+            lost_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            self.disconnect_plc()
+            self.wait_until(lambda: len(self.connection_history()) == 2)
+            threading.Event().wait(0.3)
+            self.reconnect_plc()
+            self.wait_until(lambda: len(self.connection_history()) == 3)
+        # Jeden wpis o utracie, a po powrocie nowy wpis mimo tej samej prędkości.
+        self.assertEqual(self.connection_history(), [(True, True), (False, False), (True, True)])
+        with self.Session() as db:
+            loss = db.query(MachineStatusHistory).filter_by(isOnline=False).one()
+        self.assertLess(abs(loss.time - lost_at), timedelta(seconds=0.25))
+
+    def test_krotka_przerwa_nie_trafia_do_historii(self):
+        with patch.object(worker_module, "RECONNECT_SECONDS", 0.05):
+            self.start(self.config)
+            self.wait_until(self.is_online)
+            self.disconnect_plc()
+            self.wait_until(lambda: not self.is_online())
+            self.reconnect_plc()
+            self.wait_until(self.is_online)
+        self.assertEqual(self.connection_history(), [(True, True)])
+
+    def start_after_gap(self, silence, *samples):
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        with self.Session() as db:
+            db.get(Line, "line-1").lastSeenAt = now - silence
+            for age, online in samples:
+                db.add(MachineStatusHistory(lineId="line-1", time=now - age, status=online, speed=80.0, isOnline=online))
+            db.commit()
+        self.start(self.config)
+        self.wait_until(self.is_online)
+        with self.Session() as db:
+            rows = db.query(MachineStatusHistory).order_by(text("rowid")).all()
+            return [(h.isOnline, round((now - h.time).total_seconds() / 60)) for h in rows[len(samples):]]
+
+    def test_przerwa_w_pracy_gatewaya_jest_uzupelniana_po_starcie(self):
+        added = self.start_after_gap(timedelta(minutes=30), (timedelta(hours=2), True))
+        self.assertEqual(added, [(False, 30), (True, 0)])
+
+    def test_przerwa_zaczyna_sie_po_ostatnim_wpisie(self):
+        # lastSeenAt jest zapisywany co 10 s, więc wpis bywa od niego nowszy.
+        self.start_after_gap(timedelta(minutes=30), (timedelta(minutes=30, seconds=-5), True))
+        with self.Session() as db:
+            rows = db.query(MachineStatusHistory).order_by(MachineStatusHistory.time).all()
+        self.assertEqual([h.isOnline for h in rows], [True, False, True])
+
+    def test_szybki_restart_gatewaya_nie_tworzy_przerwy(self):
+        added = self.start_after_gap(timedelta(seconds=20), (timedelta(hours=2), True))
+        self.assertEqual(added, [(True, 0)])
+
+    def test_znana_juz_przerwa_nie_jest_dublowana(self):
+        added = self.start_after_gap(timedelta(minutes=30), (timedelta(hours=2), False))
+        self.assertEqual(added, [(True, 0)])
 
 
 class PlcApiTest(DatabaseTestCase):

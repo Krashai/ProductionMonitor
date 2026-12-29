@@ -8,7 +8,11 @@
  *
  * Availability is computed strictly inside planned production windows:
  *
- *     availability = running_time_inside_plan / planned_time_in_window
+ *     availability = running_time_inside_plan / (planned_time - no_data_time)
+ *
+ * Time without a PLC connection is neither work nor downtime. It is
+ * reported separately as `noDataTimeMs`. When the whole planned time has
+ * no data, `hasPlan` stays true but `availability` and `oee` are null.
  *
  * A line with no plan overlap in the window has `hasPlan=false` and
  * `availability=null` / `oee=null`. Aggregations (hall / factory) must
@@ -23,7 +27,15 @@ export interface Plan {
 export interface HistorySample {
   time: Date;
   status: boolean;
+  /** `false`: no PLC data from this moment until the next sample. */
+  isOnline?: boolean;
 }
+
+/**
+ * Silence longer than this means the gateway is down, so the state after
+ * `lastSeenAt` is unknown. Same threshold as `useLineStaleness.ts`.
+ */
+export const NO_DATA_AFTER_MS = 60_000;
 
 export interface LineComputationInput {
   from: Date;
@@ -38,13 +50,21 @@ export interface LineComputationInput {
   /** Status that was active immediately before `from`. If unknown
    * (no sample before `from` ever existed) pass `false`. */
   priorStatus: boolean;
+  /** `false` when the connection was already lost before `from`. */
+  priorOnline?: boolean;
+  /** Last heartbeat of the gateway for this line. */
+  lastSeenAt?: Date | null;
   scrapCount: number;
 }
+
+type StateInput = Omit<LineComputationInput, 'scrapCount'>;
 
 export interface LineComputed {
   hasPlan: boolean;
   plannedTimeMs: number;
   workingTimeMs: number;
+  /** Part of `plannedTimeMs` without a PLC connection. */
+  noDataTimeMs: number;
   availability: number | null;
   oee: number | null;
   scrapCount: number;
@@ -96,60 +116,61 @@ function sumDuration(intervals: Interval[]): number {
   return intervals.reduce((acc, iv) => acc + (iv.end - iv.start), 0);
 }
 
+export type LineState = 'running' | 'stopped' | 'noData';
+
+export interface StateInterval extends Interval {
+  state: LineState;
+}
+
+function stateOf(status: boolean, isOnline: boolean | undefined): LineState {
+  if (isOnline === false) return 'noData';
+  return status ? 'running' : 'stopped';
+}
+
 /**
- * Reduce the history + prior status into a list of "running" intervals
- * across the window `[from, upperBound)`. The result is disjoint and
- * sorted but not merged — each interval corresponds to one contiguous
- * run of `status=true`.
+ * Split `[from, min(to, now))` into consecutive states of the line.
+ * Neighbours always differ, because the gateway also writes a sample when
+ * only the speed changes.
  */
-function buildRunningIntervals(
-  history: HistorySample[],
-  priorStatus: boolean,
-  from: number,
-  upperBound: number
-): Interval[] {
+export function buildStateIntervals(input: Omit<StateInput, 'plans'>): StateInterval[] {
+  const from = input.from.getTime();
+  const upperBound = Math.min(input.to.getTime(), input.now.getTime());
   if (upperBound <= from) return [];
 
-  // Filter and sort history samples inside the window. Samples at or
-  // after `upperBound` are ignored; a sample exactly at `from` becomes
-  // the initial state. Samples before `from` should have been collapsed
-  // into `priorStatus` by the caller.
-  const inWindow = history
-    .filter((h) => {
-      const t = h.time.getTime();
-      return t >= from && t < upperBound;
-    })
-    .map((h) => ({ time: h.time.getTime(), status: h.status }))
+  // Samples before `from` should have been collapsed into the prior state
+  // by the caller.
+  const changes = input.history
+    .map((h) => ({ time: h.time.getTime(), state: stateOf(h.status, h.isOnline) }))
+    .filter((h) => h.time >= from && h.time < upperBound)
     .sort((a, b) => a.time - b.time);
 
-  const runs: Interval[] = [];
-  let curStatus = priorStatus;
-  let curStart = from;
-
-  for (const sample of inWindow) {
-    if (sample.status === curStatus) {
-      // Status didn't change — skip. In practice the gateway only
-      // writes on-change events so this branch is rare, but we handle
-      // it defensively.
-      continue;
-    }
-    if (curStatus) {
-      runs.push({ start: curStart, end: sample.time });
-    }
-    curStatus = sample.status;
-    curStart = sample.time;
+  const lastSeen = input.lastSeenAt?.getTime();
+  if (lastSeen !== undefined && input.now.getTime() - lastSeen > NO_DATA_AFTER_MS) {
+    // The heartbeat is throttled, so the last sample can be a bit newer.
+    const silentFrom = Math.max(lastSeen, from, changes.at(-1)?.time ?? from);
+    if (silentFrom < upperBound) changes.push({ time: silentFrom, state: 'noData' });
   }
 
-  // Tail: from last transition (or `from` if none) to upperBound.
-  if (curStatus) {
-    runs.push({ start: curStart, end: upperBound });
+  const out: StateInterval[] = [];
+  let state = stateOf(input.priorStatus, input.priorOnline);
+  let start = from;
+  const close = (end: number) => {
+    const last = out[out.length - 1];
+    if (end <= start) return;
+    if (last?.state === state) last.end = end;
+    else out.push({ start, end, state });
+  };
+  for (const change of changes) {
+    close(change.time);
+    state = change.state;
+    start = change.time;
   }
-
-  return runs;
+  close(upperBound);
+  return out;
 }
 
 /** Clip and merge plans to the computable window `[from, min(to, now)]`. */
-function buildPlanIntervals(input: Omit<LineComputationInput, 'scrapCount'>): Interval[] {
+function buildPlanIntervals(input: StateInput): Interval[] {
   const from = input.from.getTime();
   const upperBound = Math.min(input.to.getTime(), input.now.getTime());
   if (upperBound <= from) return [];
@@ -165,9 +186,6 @@ function buildPlanIntervals(input: Omit<LineComputationInput, 'scrapCount'>): In
 }
 
 export function computeLineReport(input: LineComputationInput): LineComputed {
-  const from = input.from.getTime();
-  const upperBound = Math.min(input.to.getTime(), input.now.getTime());
-
   const planIntervals = buildPlanIntervals(input);
   const plannedTimeMs = sumDuration(planIntervals);
   const hasPlan = plannedTimeMs > 0;
@@ -177,35 +195,28 @@ export function computeLineReport(input: LineComputationInput): LineComputed {
       hasPlan: false,
       plannedTimeMs: 0,
       workingTimeMs: 0,
+      noDataTimeMs: 0,
       availability: null,
       oee: null,
       scrapCount: input.scrapCount,
     };
   }
 
-  const runningIntervals = buildRunningIntervals(
-    input.history,
-    input.priorStatus,
-    from,
-    upperBound
-  );
-  const runningInPlan = intersectIntervals(
-    mergeIntervals(runningIntervals),
-    planIntervals
-  );
-  const workingTimeMs = sumDuration(runningInPlan);
+  const states = buildStateIntervals(input);
+  const timeInPlan = (state: LineState) =>
+    sumDuration(intersectIntervals(states.filter((iv) => iv.state === state), planIntervals));
+  const workingTimeMs = timeInPlan('running');
+  const noDataTimeMs = timeInPlan('noData');
 
-  // Floating-point guard: workingTime should never exceed plannedTime
-  // for real data, but we clamp to avoid reporting 100.0001% if the
-  // last interval slips past the clip boundary by a microsecond.
-  const workingClamped = Math.min(workingTimeMs, plannedTimeMs);
-  const availability = (workingClamped / plannedTimeMs) * 100;
+  const knownTimeMs = plannedTimeMs - noDataTimeMs;
+  const availability = knownTimeMs > 0 ? (workingTimeMs / knownTimeMs) * 100 : null;
   const oee = availability;
 
   return {
     hasPlan: true,
     plannedTimeMs,
-    workingTimeMs: workingClamped,
+    workingTimeMs,
+    noDataTimeMs,
     availability,
     oee,
     scrapCount: input.scrapCount,
@@ -227,26 +238,8 @@ export const INCIDENT_THRESHOLD_MS = 10 * 60 * 1000;
  * Works on merged intervals, not on raw samples: the gateway also writes a
  * sample when only the speed changes, so one stop can span many samples.
  */
-export function findIncidents(
-  input: Omit<LineComputationInput, 'scrapCount'>
-): Incident[] {
-  const from = input.from.getTime();
-  const upperBound = Math.min(input.to.getTime(), input.now.getTime());
-  const running = buildRunningIntervals(
-    input.history,
-    input.priorStatus,
-    from,
-    upperBound
-  );
-
-  const stopped: Interval[] = [];
-  let cursor = from;
-  for (const run of running) {
-    if (run.start > cursor) stopped.push({ start: cursor, end: run.start });
-    cursor = run.end;
-  }
-  if (upperBound > cursor) stopped.push({ start: cursor, end: upperBound });
-
+export function findIncidents(input: StateInput): Incident[] {
+  const stopped = buildStateIntervals(input).filter((iv) => iv.state === 'stopped');
   return intersectIntervals(stopped, buildPlanIntervals(input))
     .filter((iv) => iv.end - iv.start >= INCIDENT_THRESHOLD_MS)
     .map((iv) => ({
@@ -267,28 +260,20 @@ export interface PlannedAggregate {
  * Aggregate a list of line reports, averaging ONLY over lines with
  * `hasPlan=true`. Scrap is summed across all lines (planned or not)
  * because scrap events are meaningful even outside of planned time.
+ * Lines without any data in planned time have no result to average.
  */
 export function aggregatePlannedLines(lines: LineComputed[]): PlannedAggregate {
   const planned = lines.filter((l) => l.hasPlan);
   const totalScrap = lines.reduce((acc, l) => acc + l.scrapCount, 0);
 
-  if (planned.length === 0) {
-    return {
-      avgOee: null,
-      avgAvailability: null,
-      plannedLineCount: 0,
-      totalScrap,
-    };
-  }
-
-  const avgOee =
-    planned.reduce((acc, l) => acc + (l.oee ?? 0), 0) / planned.length;
-  const avgAvailability =
-    planned.reduce((acc, l) => acc + (l.availability ?? 0), 0) / planned.length;
+  const average = (values: Array<number | null>) => {
+    const known = values.filter((v) => v !== null);
+    return known.length > 0 ? known.reduce((acc, v) => acc + v, 0) / known.length : null;
+  };
 
   return {
-    avgOee,
-    avgAvailability,
+    avgOee: average(planned.map((l) => l.oee)),
+    avgAvailability: average(planned.map((l) => l.availability)),
     plannedLineCount: planned.length,
     totalScrap,
   };

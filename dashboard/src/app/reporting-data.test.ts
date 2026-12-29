@@ -56,3 +56,11 @@ it('liczy odrzuty linii bez planu', async () => {
 it('linia bez odrzutów nie jest liderem odrzutów', async () => {
   expect((await report(1)).halls[0].topScrapLine).toBeNull();
 });
+
+it('utrata połączenia przed okresem trafia do raportu jako brak danych', async () => {
+  prisma.machineStatusHistory.findFirst.mockResolvedValue({ status: false, isOnline: false });
+  const { stats, incidents } = (await report(1)).halls[0].lines[0];
+  expect(stats.noDataTimeMs).toBe(stats.plannedTimeMs);
+  expect(stats.oee).toBeNull();
+  expect(incidents).toEqual([]);
+});
