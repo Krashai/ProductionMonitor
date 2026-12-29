@@ -1,6 +1,7 @@
 import asyncio
 import os
 import struct
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -8,13 +9,13 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool
 
 # main tworzy tabele już przy imporcie, więc baza musi być podana wcześniej.
 TEST_ENV = {"GATEWAY_SECRET_KEY": "k" * 32, "GATEWAY_ADMIN_PASSWORD": "test-haslo", "DATABASE_URL": "sqlite://"}
 with patch.dict(os.environ, TEST_ENV):
     from app import main
-from app.core.models import PLCConfig, Tag
+from app.core.models import GlobalSettings, PLCConfig, Tag
 from app.db.models import Base, Hall, Line, MachineStatusHistory, ScrapEvent
 from app.plc import worker as worker_module
 from app.plc.worker import PLCWorker
@@ -59,8 +60,10 @@ def make_config(*tags, plc_id="LP1"):
 
 class DatabaseTestCase(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-        self.addCleanup(engine.dispose)
+        # Plik zamiast bazy w pamięci: każdy wątek ma wtedy własne połączenie.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        engine = create_engine(f"sqlite:///{folder.name}/test.db", poolclass=NullPool)
         Base.metadata.create_all(engine)
         self.Session = sessionmaker(bind=engine)
         with self.Session() as db:
@@ -74,6 +77,7 @@ class DatabaseTestCase(unittest.TestCase):
             (main, "SessionLocal", self.Session),
             (worker_module, "notify_dashboard", lambda *args: self.notifications.append(args)),
             (main, "notify_dashboard", lambda *args: None),
+            (main, "load_settings", GlobalSettings),  # bez zapisu do /app/config
             (worker_module.snap7.client, "Client", lambda: self.plc),
             (worker_module.asyncio, "run_coroutine_threadsafe", lambda coro, _loop: coro.close()),
             (worker_module, "print", lambda *a, **k: None),
