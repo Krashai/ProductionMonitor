@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Float, Boolean, DateTime, ForeignKey, Index, Text, Integer, JSON
+from sqlalchemy import Column, String, Float, Boolean, DateTime, ForeignKey, Index, Text, Integer, JSON, true
 from sqlalchemy.sql import func
 from .session import Base
 import uuid
@@ -58,6 +58,9 @@ class MachineStatusHistory(Base):
     lineId = Column("lineId", String, ForeignKey("lines.id"), nullable=False)
     status = Column(Boolean, nullable=False)
     speed = Column(Float, nullable=False)
+    # False: od tej chwili nie ma danych ze sterownika, a status i prędkość
+    # są tylko wypełnieniem. Trwa do następnego wpisu.
+    isOnline = Column("isOnline", Boolean, default=True, server_default=true(), nullable=False)
 
 class ScrapEvent(Base):
     __tablename__ = "scrap_events"

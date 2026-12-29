@@ -6,7 +6,8 @@ import { Counter } from "./Counter";
 
 interface KPICardProps {
   label: string;
-  value: number;
+  /** null: nie ma danych, z których dałoby się policzyć wynik. */
+  value: number | null;
   unit?: string;
   icon: LucideIcon;
   color: "emerald" | "blue" | "rose";
@@ -61,9 +62,9 @@ export function KPICard({ label, value, unit, icon: Icon, color, description, to
         <h3 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.4em] mb-4">{label}</h3>
         <div className="flex items-baseline justify-center gap-2">
           <span className="text-8xl font-black text-slate-900 tracking-tighter tabular-nums leading-none">
-            <Counter value={value} decimals={decimals} />
+            {value === null ? '—' : <Counter value={value} decimals={decimals} />}
           </span>
-          {unit && (
+          {unit && value !== null && (
             <span className="text-2xl font-black text-slate-300 uppercase tracking-tighter">{unit}</span>
           )}
         </div>

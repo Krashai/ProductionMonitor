@@ -316,7 +316,7 @@ export async function getLineDetails(lineId: string, from: Date, to: Date) {
   const historyPromise = prisma.$queryRaw<any[]>`
     WITH raw_history AS (
       (
-        SELECT "id", "time", "status", "speed"
+        SELECT "id", "time", "status", "speed", "isOnline"
         FROM machine_status_history
         WHERE "lineId" = ${lineId} AND "time" < ${from}
         ORDER BY "time" DESC
@@ -324,7 +324,7 @@ export async function getLineDetails(lineId: string, from: Date, to: Date) {
       )
       UNION ALL
       (
-        SELECT "id", "time", "status", "speed"
+        SELECT "id", "time", "status", "speed", "isOnline"
         FROM machine_status_history
         WHERE "lineId" = ${lineId} AND "time" >= ${from} AND "time" <= ${to}
         ORDER BY "time" ASC
@@ -332,14 +332,16 @@ export async function getLineDetails(lineId: string, from: Date, to: Date) {
     ),
     changes AS (
       SELECT
-        "id", "time", "status", "speed",
+        "id", "time", "status", "speed", "isOnline",
+        LAG("isOnline") OVER (ORDER BY "time") as "prev_online",
         LAG("status") OVER (ORDER BY "time") as "prev_status",
         LAG("speed") OVER (ORDER BY "time") as "prev_speed"
       FROM raw_history
     )
-    SELECT "id", "time", "status", "speed"
+    SELECT "id", "time", "status", "speed", "isOnline"
     FROM changes
     WHERE "prev_status" IS NULL
+       OR "isOnline" IS DISTINCT FROM "prev_online"
        OR "status" IS DISTINCT FROM "prev_status"
        OR ABS("speed" - "prev_speed") >= 0.5
     ORDER BY "time" ASC;
@@ -410,6 +412,7 @@ export type ReportingLineStats = {
   scrapCount: number;
   workingTimeMs: number;
   plannedTimeMs: number;
+  noDataTimeMs: number;
   availability: number | null;
   oee: number | null;
   hasPlan: boolean;
@@ -470,6 +473,7 @@ function toLineStats(computed: LineComputed): ReportingLineStats {
     scrapCount: computed.scrapCount,
     workingTimeMs: computed.workingTimeMs,
     plannedTimeMs: computed.plannedTimeMs,
+    noDataTimeMs: computed.noDataTimeMs,
     availability: computed.availability,
     oee: computed.oee,
     hasPlan: computed.hasPlan,
@@ -536,9 +540,9 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
       const enriched: LineWithStats[] = await Promise.all(
         hall.lines.map(async (line) => {
           const [{ report: current, incidents }, { report: prev }] = await Promise.all([
-            getLineStats(line.id, from, to),
+            getLineStats(line, from, to),
             hasPrevHistory
-              ? getLineStats(line.id, prevFrom, prevTo)
+              ? getLineStats(line, prevFrom, prevTo)
               : { report: emptyLineReport(prevFrom, prevTo) },
           ]);
           return {
@@ -626,6 +630,7 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
         hasPlan: l.stats.hasPlan,
         plannedTimeMs: l.stats.plannedTimeMs,
         workingTimeMs: l.stats.workingTimeMs,
+        noDataTimeMs: l.stats.noDataTimeMs,
         availability: l.stats.availability,
         oee: l.stats.oee,
         scrapCount: l.stats.scrapCount,
@@ -636,6 +641,7 @@ export async function getReportingData(from: Date, to: Date): Promise<ReportingD
         hasPlan: l.prevStats.hasPlan,
         plannedTimeMs: l.prevStats.plannedTimeMs,
         workingTimeMs: l.prevStats.workingTimeMs,
+        noDataTimeMs: l.prevStats.noDataTimeMs,
         availability: l.prevStats.availability,
         oee: l.prevStats.oee,
         scrapCount: l.prevStats.scrapCount,
@@ -716,7 +722,7 @@ async function getHallHourlyActivity(hallId: string, from: Date, to: Date) {
  * inaczej raport zawsze pokazywałby 0.
  */
 async function getLineStats(
-  lineId: string,
+  { id: lineId, lastSeenAt }: { id: string; lastSeenAt: Date | null },
   from: Date,
   to: Date
 ): Promise<{ report: LineComputed; incidents: Incident[] }> {
@@ -745,12 +751,12 @@ async function getLineStats(
           prisma.machineStatusHistory.findFirst({
             where: { lineId, time: { lt: from } },
             orderBy: { time: 'desc' },
-            select: { status: true },
+            select: { status: true, isOnline: true },
           }),
           prisma.machineStatusHistory.findMany({
             where: { lineId, time: { gte: from, lte: upperBound } },
             orderBy: { time: 'asc' },
-            select: { time: true, status: true },
+            select: { time: true, status: true, isOnline: true },
           }),
         ]);
 
@@ -761,6 +767,8 @@ async function getLineStats(
     plans,
     history,
     priorStatus: priorSample?.status ?? false,
+    priorOnline: priorSample?.isOnline,
+    lastSeenAt,
   };
   return {
     report: computeLineReport({ ...input, scrapCount }),

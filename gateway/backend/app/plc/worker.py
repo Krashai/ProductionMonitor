@@ -5,7 +5,7 @@ import threading
 import asyncio
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import snap7
 from app.core.models import PLCConfig
 from app.plc.utils import compute_read_window, decode_tag_value
@@ -72,6 +72,18 @@ SCRAP_TAGS = ("scrap", "scrap_pulse")
 # Ta sama wartość co MIN_DISPLAY_SPEED w dashboard/src/lib/speed.ts.
 MIN_RUNNING_SPEED = 1.0
 
+RECONNECT_SECONDS = 5.0
+# Tyle ciszy oznacza w historii brak danych. Ten sam próg co na ekranach hali
+# (useLineStaleness.ts) i w raporcie (oee.ts).
+NO_DATA_AFTER_SECONDS = 60.0
+
+
+def _as_utc(value):
+    """Kolumny bez strefy zawierają UTC."""
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=timezone.utc)
+
 
 def _is_on(value) -> bool:
     return str(value).lower() in ("true", "1")
@@ -115,6 +127,10 @@ class PLCWorker(threading.Thread):
         # Throttle dla touch_last_seen — heartbeat zapisujemy max raz na 10s,
         # żeby nie spamować bazą przy poll_rate=1s.
         self._last_seen_written_at = 0.0
+        # Początek trwającej utraty połączenia i czy jest już w historii.
+        self._lost_at = None
+        self._loss_recorded = False
+        self._gateway_gap_checked = False
 
     def connect(self):
         """Próba połączenia ze sterownikiem PLC."""
@@ -171,6 +187,55 @@ class PLCWorker(threading.Thread):
         finally:
             db.close()
 
+    def record_gateway_gap(self):
+        """Dopisuje do historii przerwę w pracy gatewaya, np. po awarii zasilania.
+
+        Wyłączony gateway sam jej nie zapisze, więc robi to po starcie na
+        podstawie `lastSeenAt`. Musi zdążyć przed `touch_last_seen`.
+        """
+        if self._gateway_gap_checked:
+            return
+        with SessionLocal() as db:
+            last_seen = _as_utc(db.query(Line.lastSeenAt).filter(Line.id == self.line_internal_id).scalar())
+            silence = (datetime.now(timezone.utc) - last_seen).total_seconds() if last_seen else 0
+            if silence > NO_DATA_AFTER_SECONDS:
+                last = (
+                    db.query(MachineStatusHistory)
+                    .filter(MachineStatusHistory.lineId == self.line_internal_id)
+                    .order_by(MachineStatusHistory.time.desc())
+                    .first()
+                )
+                if last is None or last.isOnline:
+                    # Wpis bywa o kilka sekund nowszy niż `lastSeenAt`.
+                    start = max(last_seen, _as_utc(last.time) + timedelta(milliseconds=1)) if last else last_seen
+                    db.add(self._no_data_entry(start))
+                    db.commit()
+        self._gateway_gap_checked = True
+
+    def _no_data_entry(self, start):
+        return MachineStatusHistory(
+            lineId=self.line_internal_id, time=start, status=False, speed=0.0, isOnline=False
+        )
+
+    def record_connection_loss(self):
+        """Zapisuje w historii utratę połączenia, z czasem jej początku.
+
+        Krótkie przerwy pomija: pojedynczy nieudany odczyt dzieliłby postój
+        w raporcie na kilka krótszych.
+        """
+        now = datetime.now(timezone.utc)
+        if self._lost_at is None:
+            self._lost_at = now
+        if self._loss_recorded or (now - self._lost_at).total_seconds() < NO_DATA_AFTER_SECONDS:
+            return
+        with SessionLocal() as db:
+            db.add(self._no_data_entry(self._lost_at))
+            db.commit()
+        self._loss_recorded = True
+        # Pierwszy odczyt po powrocie ma dać nowy wpis, także bez zmiany wartości.
+        self.last_values.pop('status_cache', None)
+        self.last_values.pop('speed_cache', None)
+
     def update_online_status(self):
         """Aktualizuje status isOnline w bazie danych, jeśli się zmienił."""
         if not self.line_internal_id:
@@ -202,6 +267,8 @@ class PLCWorker(threading.Thread):
             has_db_line = False
             try:
                 has_db_line = self.find_line_id()
+                if has_db_line:
+                    self.record_gateway_gap()
                 is_connected = self.connect()
 
                 if is_connected:
@@ -233,6 +300,8 @@ class PLCWorker(threading.Thread):
                             self.sync_cycle_to_db(current_cycle_values)
 
                         self.config.online = True
+                        self._lost_at = None
+                        self._loss_recorded = False
                     except Exception as e:
                         print(f"PLC READ ERROR for {self.config.id}: {e}", flush=True)
                         self.config.online = False
@@ -242,6 +311,8 @@ class PLCWorker(threading.Thread):
                     break
 
                 if has_db_line:
+                    if not self.config.online:
+                        self.record_connection_loss()
                     self.update_online_status()
                     # Heartbeat dla dashboardu: zapisujemy "linia żyje TERAZ".
                     # Bez tego dashboard nie odróżni martwego gateway od stojącej linii.
@@ -263,8 +334,8 @@ class PLCWorker(threading.Thread):
                 traceback.print_exc()
 
             elapsed = time.time() - start_time
-            # Jeśli brak połączenia, czekaj dłużej (5s zamiast 1s)
-            dynamic_poll = self.poll_rate if is_connected else 5.0
+            # Jeśli brak połączenia, czekaj dłużej
+            dynamic_poll = self.poll_rate if is_connected else RECONNECT_SECONDS
             sleep_time = max(0.1, dynamic_poll - elapsed)
             self._stop_requested.wait(sleep_time)
 

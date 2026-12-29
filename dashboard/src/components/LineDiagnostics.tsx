@@ -10,10 +10,10 @@ import { KPICard } from './KPICard';
 import { useRealtimeUpdates } from '@/hooks/useRealtime';
 import { ConnectionStatus } from './ConnectionStatus';
 import { displaySpeed } from '@/lib/speed';
-import { computeLineReport } from '@/lib/reporting/oee';
+import { buildStateIntervals, computeLineReport, type LineState } from '@/lib/reporting/oee';
 
-type HistoryEntry = { time: string | Date; status: boolean; speed: number | string | null; _time: number };
-type Segment = { start: Date; end: Date; type: 'running' | 'downtime' };
+type HistoryEntry = { time: string | Date; status: boolean; isOnline?: boolean; speed: number | string | null; _time: number };
+type Segment = { start: Date; end: Date; type: LineState };
 
 // Binary search: ostatni indeks taki że sortedHistory[i]._time <= targetMs, lub -1.
 // Kluczowe dla carry-forward — dane są sparse (zapis tylko przy zmianie), więc
@@ -32,17 +32,6 @@ function findAnchorIndex(sortedHistory: HistoryEntry[], targetMs: number): numbe
   return result;
 }
 
-// Dokleja segment do listy, scalając z poprzednim jeśli ten sam typ i stykają się.
-function pushSegment(segs: Segment[], startMs: number, endMs: number, running: boolean): Segment[] {
-  if (endMs <= startMs) return segs;
-  const type: 'running' | 'downtime' = running ? 'running' : 'downtime';
-  const last = segs[segs.length - 1];
-  if (last && last.type === type && last.end.getTime() === startMs) {
-    return [...segs.slice(0, -1), { ...last, end: new Date(endMs) }];
-  }
-  return [...segs, { start: new Date(startMs), end: new Date(endMs), type }];
-}
-
 interface Props {
   lineId: string;
   initialPlans: any[];
@@ -50,9 +39,10 @@ interface Props {
   initialComments: any[];
   from: string;
   to: string;
+  lastSeenAt: string | null;
 }
 
-export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialComments, from: fromStr, to: toStr }: Props) {
+export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialComments, from: fromStr, to: toStr, lastSeenAt }: Props) {
   // Subskrypcja realtime: bez tego /line/[id] pokazywałby nieaktualne dane do
   // czasu ręcznego F5. Hook robi router.refresh() z trailing debounce, więc
   // Server Component page.tsx ponownie woła getLineDetails i strumieniuje
@@ -93,6 +83,22 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
     [initialHistory],
   );
 
+  const stateInput = useMemo(() => {
+    const fromMs = from.getTime();
+    const prior = sortedHistory.filter((h) => h._time < fromMs).at(-1);
+    return {
+      from,
+      to,
+      now,
+      history: sortedHistory
+        .filter((h) => h._time >= fromMs)
+        .map((h) => ({ time: new Date(h._time), status: h.status === true, isOnline: h.isOnline })),
+      priorStatus: prior?.status === true,
+      priorOnline: prior?.isOnline,
+      lastSeenAt: lastSeenAt ? new Date(lastSeenAt) : null,
+    };
+  }, [sortedHistory, from, to, now, lastSeenAt]);
+
   // --- LOGIKA KPI ---
   // Dostępność i przestoje liczy ta sama funkcja co w raporcie, więc obie strony
   // pokazują to samo. Wydajność liczymy tutaj, bo raport nie zna prędkości.
@@ -101,18 +107,13 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
   // Bez tego KPI ignorowało czas od rangeStart do pierwszej zmiany wewnątrz okna —
   // linia stabilnie pracująca miała Dostępność 0%.
   const kpi = useMemo(() => {
-    const fromMs = from.getTime();
     const report = computeLineReport({
-      from,
-      to,
-      now,
+      ...stateInput,
       plans: initialPlans.map((p) => ({ startTime: new Date(p.startTime), endTime: new Date(p.endTime) })),
-      history: sortedHistory
-        .filter((h) => h._time >= fromMs)
-        .map((h) => ({ time: new Date(h._time), status: h.status === true })),
-      priorStatus: sortedHistory.filter((h) => h._time < fromMs).at(-1)?.status === true,
       scrapCount: 0,
     });
+    const lastState = buildStateIntervals(stateInput).at(-1);
+    const knownUntil = lastState?.state === 'noData' ? lastState.start : now.getTime();
 
     let speedSum = 0;
     let speedCount = 0;
@@ -121,7 +122,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       const pStart = new Date(plan.startTime).getTime();
       const pEnd = new Date(plan.endTime).getTime();
       const rangeStart = Math.max(pStart, from.getTime());
-      const rangeEnd = Math.min(pEnd, now.getTime());
+      const rangeEnd = Math.min(pEnd, knownUntil);
       if (rangeStart >= rangeEnd) continue;
 
       const plannedSpeed = parseFloat(plan.plannedSpeed) || 1;
@@ -155,17 +156,19 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
 
     const performance = speedCount > 0 ? (speedSum / speedCount) * 100 : 0;
 
-    const downtimeTotal = Math.round((report.plannedTimeMs - report.workingTimeMs) / 60000);
+    const downtimeTotal = Math.round((report.plannedTimeMs - report.noDataTimeMs - report.workingTimeMs) / 60000);
     const downtimeHours = Math.floor(downtimeTotal / 60);
     const downtimeMinutes = downtimeTotal % 60;
 
     return {
-      availability: report.availability ?? 0,
-      performance: Math.min(performance, 100),
+      // Plan w całości bez danych nie ma wyniku. Bez planu zostaje 0, jak dotąd.
+      availability: report.hasPlan ? report.availability : 0,
+      performance: report.hasPlan && report.availability === null ? null : Math.min(performance, 100),
       downtimeHours,
       downtimeMinutes,
+      noDataMinutes: Math.round(report.noDataTimeMs / 60000),
     };
-  }, [initialPlans, sortedHistory, from, to, now]);
+  }, [initialPlans, sortedHistory, stateInput, from, now]);
 
   // --- LOGIKA OSI CZASU ---
   const getPosition = (date: Date) => {
@@ -179,32 +182,21 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
   }, [from, to]);
 
   // ALGORYTM UKŁADANIA W TORACH (LANES)
-  // Carry-forward: zamiast testować "czy w 15-min oknie był wpis z status=true"
-  // (co dla stabilnie pracującej maszyny dawało fałszywe downtime'y, bo sparse-data
-  // nie zapisuje kolejnych cykli gdy nic się nie zmienia), bierzemy stan zakotwiczony
-  // w ostatnim wpisie <= planStart i budujemy segmenty na podstawie rzeczywistych zmian.
   const planLanes = useMemo(() => {
+    // Przyszłość zostaje pusta: stan zna się tylko do teraz.
+    const states = buildStateIntervals(stateInput);
     const segments = initialPlans.map(plan => {
-      let segs: Segment[] = [];
       const planStartMs = Math.max(new Date(plan.startTime).getTime(), from.getTime());
       const planEndMs = Math.min(new Date(plan.endTime).getTime(), to.getTime());
       if (planStartMs >= planEndMs) return null;
-      // Przyszłość zostaje pusta: status zna się tylko do teraz.
-      const knownEndMs = Math.min(planEndMs, now.getTime());
 
-      const anchorIdx = findAnchorIndex(sortedHistory, planStartMs);
-      let currentStatus: boolean = anchorIdx >= 0 ? sortedHistory[anchorIdx].status === true : false;
-      let cursor = planStartMs;
-
-      for (let i = Math.max(0, anchorIdx + 1); i < sortedHistory.length; i++) {
-        const h = sortedHistory[i];
-        if (h._time <= cursor) continue;
-        if (h._time >= knownEndMs) break;
-        segs = pushSegment(segs, cursor, h._time, currentStatus);
-        currentStatus = h.status === true;
-        cursor = h._time;
-      }
-      segs = pushSegment(segs, cursor, knownEndMs, currentStatus);
+      const segs: Segment[] = states
+        .map(({ start, end, state }) => ({
+          start: new Date(Math.max(start, planStartMs)),
+          end: new Date(Math.min(end, planEndMs)),
+          type: state,
+        }))
+        .filter((seg) => seg.end > seg.start);
 
       return { ...plan, segments: segs };
     }).filter(p => p !== null);
@@ -227,7 +219,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       if (!added) lanes.push([plan]);
     });
     return lanes;
-  }, [initialPlans, sortedHistory, from, to, now]);
+  }, [initialPlans, stateInput, from, to]);
 
   // --- OBSŁUGA INTERAKCJI ---
   const handleEditClick = (comment: any) => {
@@ -237,7 +229,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
   };
 
   const onMouseDown = (e: React.MouseEvent, seg: Segment, comments: any[]) => {
-    if (seg.type === 'running') return;
+    if (seg.type !== 'stopped') return;
     dragStartPos.current = { x: e.clientX, y: e.clientY, seg, comments };
   };
 
@@ -247,8 +239,8 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
     if (dist > 5) {
       setIsSelecting(true);
       const first = dragStartPos.current.seg;
-      // Czas pracy, na którym zatrzymał się kursor, nie należy do opisu.
-      const reached = seg.type === 'running' ? seg.start : seg.end;
+      // Czas pracy lub bez danych, na którym zatrzymał się kursor, nie należy do opisu.
+      const reached = seg.type === 'stopped' ? seg.end : seg.start;
       setSelectionRange({ start: min([first.start, seg.start]), end: max([first.end, reached]) });
     }
   };
@@ -363,11 +355,14 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
                               onMouseDown={(e) => onMouseDown(e, seg, matchingComments)}
                               className={cn(
                                 "h-full border-r border-white/5 last:border-0 relative transition-all group/seg",
-                                seg.type === 'running' ? "bg-emerald-500" : "bg-rose-500 cursor-crosshair hover:brightness-110 shadow-inner",
+                                seg.type === 'running' && "bg-emerald-500",
+                                seg.type === 'noData' && "bg-slate-300",
+                                seg.type === 'stopped' && "bg-rose-500 cursor-crosshair hover:brightness-110 shadow-inner",
                                 isBeingSelected && "ring-4 ring-blue-400 ring-inset z-[60] brightness-125",
                                 shouldShowDot && "after:absolute after:top-1/2 after:left-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:w-2.5 after:h-2.5 after:bg-white after:rounded-full after:shadow-lg after:border-2 after:border-rose-500"
                               )}
                               style={{ width: `${segWidth}%` }}
+                              title={seg.type === 'noData' ? 'Brak połączenia ze sterownikiem' : undefined}
                               onMouseMove={(e) => onMouseMove(e, seg)}
                             >
                               {matchingComments.length > 0 && !isSelecting && (
@@ -395,9 +390,9 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       {/* KPI & LOG SECTIONS */}
       <div className="flex-1 flex flex-col lg:flex-row gap-6 min-h-0 pb-4">
         <div className="lg:w-2/3 grid grid-cols-1 md:grid-cols-3 gap-6 h-full">
-          <KPICard label="Dostępność" value={kpi.availability} unit="%" icon={Timer} color="emerald" description="Czas pracy vs Plan" tooltip="Stosunek rzeczywistego czasu pracy maszyny do całkowitego czasu zaplanowanego w harmonogramie." className="h-full" />
+          <KPICard label="Dostępność" value={kpi.availability} unit="%" icon={Timer} color="emerald" description="Czas pracy vs Plan" tooltip="Stosunek rzeczywistego czasu pracy maszyny do czasu zaplanowanego w harmonogramie, bez okresów braku połączenia ze sterownikiem." className="h-full" />
           <KPICard label="Wydajność" value={kpi.performance} unit="%" icon={Gauge} color="blue" description="Prędkość rzeczywista" tooltip="Porównanie średniej prędkości rzeczywistej z prędkością zadaną w planie produkcji." className="h-full" />
-          <KPICard label="Przestoje" value={kpi.downtimeHours} unit={`h ${kpi.downtimeMinutes}m`} icon={Ban} color="rose" description="Suma strat czasowych" tooltip="Suma wszystkich okresów, w których linia nie zgłaszała sygnału pracy w trakcie trwania aktywnego zlecenia." decimals={0} className="h-full" />
+          <KPICard label="Przestoje" value={kpi.downtimeHours} unit={`h ${kpi.downtimeMinutes}m`} icon={Ban} color="rose" description={kpi.noDataMinutes > 0 ? `Oraz ${Math.floor(kpi.noDataMinutes / 60)}h ${kpi.noDataMinutes % 60}m bez danych` : "Suma strat czasowych"} tooltip="Suma wszystkich okresów, w których linia nie zgłaszała sygnału pracy w trakcie trwania aktywnego zlecenia. Czas bez połączenia ze sterownikiem nie jest przestojem." decimals={0} className="h-full" />
         </div>
 
         <div className="lg:w-1/3 flex flex-col h-full min-h-0">

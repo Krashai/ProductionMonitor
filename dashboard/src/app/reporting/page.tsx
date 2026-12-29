@@ -22,7 +22,8 @@ import {
   Trash2,
   AlertTriangle,
   Factory,
-  CheckCircle2
+  CheckCircle2,
+  Unplug
 } from 'lucide-react';
 import Link from "next/link";
 import { Logo } from "@/components/brand/Logo";
@@ -293,7 +294,7 @@ export default function ReportingPage() {
                                     <span className="ml-1">{Math.abs(hall.stats.avgOee - hall.prevStats.avgOee).toFixed(1)}%</span>
                                   </div>
                                 ) : hall.stats.avgOee === null ? (
-                                  <span className="text-[9px] font-black text-slate-300 uppercase tracking-widest">Brak planu</span>
+                                  <span className="text-[9px] font-black text-slate-300 uppercase tracking-widest">{hall.stats.plannedLineCount > 0 ? 'Brak danych' : 'Brak planu'}</span>
                                 ) : null}
                               </div>
                             </div>
@@ -391,11 +392,11 @@ export default function ReportingPage() {
                             <div className="grid grid-cols-1 gap-3">
                               {hall.lines.map((line) => {
                                 const oee = line.stats.oee;
-                                const barColor = !line.stats.hasPlan
+                                const barColor = oee === null
                                   ? 'bg-slate-200'
-                                  : oee !== null && oee > 85
+                                  : oee > 85
                                   ? 'bg-emerald-500'
-                                  : oee !== null && oee > 60
+                                  : oee > 60
                                   ? 'bg-amber-500'
                                   : 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.3)]';
                                 return (
@@ -449,6 +450,18 @@ export default function ReportingPage() {
                                             <p className="text-xl font-black text-slate-800 font-mono tracking-tighter leading-none">{line.incidents.length}</p>
                                           </div>
                                         </div>
+
+                                        {line.stats.noDataTimeMs >= 60_000 && (
+                                          <div className="flex items-center gap-3" title="Czas planu bez połączenia ze sterownikiem. Nie liczy się ani jako praca, ani jako postój.">
+                                            <div className="w-8 h-8 rounded-lg bg-slate-50 flex items-center justify-center text-slate-400">
+                                              <Unplug size={14} />
+                                            </div>
+                                            <div className="space-y-0">
+                                              <p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest leading-none mb-1">Bez danych</p>
+                                              <p className="text-xl font-black text-slate-800 font-mono tracking-tighter leading-none">{formatDuration(line.stats.noDataTimeMs)}</p>
+                                            </div>
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                     

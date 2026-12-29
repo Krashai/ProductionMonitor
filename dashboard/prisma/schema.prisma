@@ -71,6 +71,9 @@ model MachineStatusHistory {
   line    Line     @relation(fields: [lineId], references: [id])
   status  Boolean
   speed   Float
+  // false: od tej chwili nie ma danych ze sterownika, a status i prędkość
+  // są tylko wypełnieniem. Trwa do następnego wpisu.
+  isOnline Boolean @default(true)
 
   @@id([id, time]) // Klucz kompozytowy dla TimescaleDB
   @@index([lineId, time(sort: Desc)])

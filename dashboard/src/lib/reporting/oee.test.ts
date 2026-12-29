@@ -254,6 +254,7 @@ describe('aggregatePlannedLines', () => {
     hasPlan,
     plannedTimeMs: hasPlan ? HOUR : 0,
     workingTimeMs: hasPlan ? HOUR : 0,
+    noDataTimeMs: 0,
     availability: oee,
     oee,
     scrapCount: scrap,
@@ -294,6 +295,7 @@ describe('buildHealthDistribution', () => {
     hasPlan,
     plannedTimeMs: hasPlan ? HOUR : 0,
     workingTimeMs: hasPlan ? HOUR : 0,
+    noDataTimeMs: 0,
     availability: oee,
     oee,
     scrapCount: 0,
@@ -368,5 +370,66 @@ describe('findIncidents', () => {
 
   it('trwający postój kończy się teraz, a nie z końcem planu', () => {
     expect(find({ now: at('10:00'), history: [{ time: at('09:30'), status: false }] })).toEqual([['09:30', '10:00', 30]]);
+  });
+});
+
+describe('brak połączenia ze sterownikiem', () => {
+  const at = (hhmm: string) => new Date(`2026-01-10T${hhmm}:00Z`);
+  const input = (over: Partial<LineComputationInput> = {}): LineComputationInput => ({
+    from: at('06:00'),
+    to: at('14:00'),
+    now: at('14:00'),
+    plans: [{ startTime: at('06:00'), endTime: at('14:00') }],
+    history: [],
+    priorStatus: true,
+    scrapCount: 0,
+    ...over,
+  });
+  const lost = (time: string) => ({ time: at(time), status: false, isOnline: false });
+  const running = (time: string) => ({ time: at(time), status: true, isOnline: true });
+  const stopped = (time: string) => ({ time: at(time), status: false, isOnline: true });
+
+  it('nie jest ani pracą, ani postojem', () => {
+    const data = input({ history: [lost('10:00')] });
+    expect(computeLineReport(data)).toMatchObject({
+      plannedTimeMs: 8 * HOUR, workingTimeMs: 4 * HOUR, noDataTimeMs: 4 * HOUR, availability: 100,
+    });
+    expect(findIncidents(data)).toEqual([]);
+  });
+
+  it('dostępność liczy się z czasu, w którym są dane', () => {
+    const r = computeLineReport(input({ history: [stopped('08:00'), lost('10:00'), running('12:00')] }));
+    expect(r.noDataTimeMs).toBe(2 * HOUR);
+    expect(r.availability).toBeCloseTo((4 / 6) * 100, 5);
+  });
+
+  it('trwa od przed początkiem okresu do pierwszego wpisu', () => {
+    const r = computeLineReport(input({ priorStatus: false, priorOnline: false, history: [running('10:00')] }));
+    expect(r).toMatchObject({ workingTimeMs: 4 * HOUR, noDataTimeMs: 4 * HOUR, availability: 100 });
+  });
+
+  it('poza planem nie wchodzi do raportu', () => {
+    const plans = [{ startTime: at('08:00'), endTime: at('10:00') }];
+    expect(computeLineReport(input({ plans, history: [lost('10:00')] })).noDataTimeMs).toBe(0);
+  });
+
+  it('cały plan bez danych nie ma wyniku i nie obniża średniej', () => {
+    const empty = computeLineReport(input({ priorOnline: false }));
+    expect(empty).toMatchObject({ hasPlan: true, availability: null, oee: null, noDataTimeMs: 8 * HOUR });
+    const full = computeLineReport(input());
+    expect(aggregatePlannedLines([empty, full])).toMatchObject({ avgOee: 100, avgAvailability: 100, plannedLineCount: 2 });
+    expect(aggregatePlannedLines([empty])).toMatchObject({ avgOee: null, avgAvailability: null });
+    expect(buildHealthDistribution([empty, full]).total).toBe(1);
+  });
+
+  it('wyłączony gateway to brak danych od ostatniego sygnału', () => {
+    const r = computeLineReport(input({ lastSeenAt: at('12:00') }));
+    expect(r).toMatchObject({ workingTimeMs: 6 * HOUR, noDataTimeMs: 2 * HOUR, availability: 100 });
+  });
+
+  it('świeży sygnał i okres sprzed wyłączenia gatewaya nic nie zmieniają', () => {
+    const fresh = new Date(at('14:00').getTime() - 41_000);
+    expect(computeLineReport(input({ lastSeenAt: fresh })).noDataTimeMs).toBe(0);
+    expect(computeLineReport(input({ now: at('20:00'), lastSeenAt: at('15:00') })).noDataTimeMs).toBe(0);
   });
 });
