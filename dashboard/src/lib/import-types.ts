@@ -38,6 +38,20 @@ export interface ImportPreview {
   newRows: ImportRow[];           // wiersze bez konfliktu
   conflictingExisting: ImportConflict[];  // istniejące plany do usunięcia
   conflictingNew: ImportRow[];    // importowane wiersze kolidujące z istniejącymi
+  overlapsInFile: ImportOverlap[]; // wiersze pliku nachodzące na siebie nawzajem
+}
+
+/** Dwa wiersze pliku nachodzące na siebie na tej samej linii */
+export interface ImportOverlap {
+  first: ImportRow;
+  second: ImportRow;
+}
+
+/** Wiersz pliku, którego nie da się zaimportować */
+export interface SkippedRow {
+  rowNumber: number;      // numer wiersza w Excelu
+  label: string;          // zasób i indeks, żeby planista znalazł zlecenie
+  reason: string;
 }
 
 /** Linia produkcyjna (potrzebna do mapowania zasobów) */
@@ -51,5 +65,5 @@ export interface ImportLine {
 /** Wynik parsowania pliku */
 export interface ParseResult {
   rows: ParsedRow[];
-  unknownResources: string[];  // zasoby z pliku nierozpoznane w bazie
+  skipped: SkippedRow[];
 }

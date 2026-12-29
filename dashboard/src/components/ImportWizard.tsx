@@ -5,7 +5,7 @@ import { Upload, Table2, CheckCircle2, Loader2, Check, AlertCircle, RotateCcw, F
 import { checkAndExecuteImport } from '@/app/actions';
 import { ImportPreviewTable } from './ImportPreviewTable';
 import { ImportConflictView } from './ImportConflictView';
-import type { ImportLine, ImportPreview, ImportRow } from '@/lib/import-types';
+import type { ImportLine, ImportPreview, ImportRow, SkippedRow } from '@/lib/import-types';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -30,6 +30,7 @@ export function ImportWizard({ lines, onSuccess }: Props) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [rows, setRows] = useState<ImportRow[]>([]);
   const [unknownResources, setUnknownResources] = useState<string[]>([]);
+  const [skippedRows, setSkippedRows] = useState<SkippedRow[]>([]);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -55,16 +56,17 @@ export function ImportWizard({ lines, onSuccess }: Props) {
       const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
 
       const { parseGanttSheet, resolveRows } = await import('@/lib/xlsm-parser');
-      const parsedRows = parseGanttSheet(workbook);
+      const { rows: parsedRows, skipped } = parseGanttSheet(workbook);
       const { known, unknown } = resolveRows(parsedRows, lines);
 
-      if (known.length === 0 && unknown.length === 0) {
+      if (known.length === 0 && unknown.length === 0 && skipped.length === 0) {
         setParseError('Plik nie zawiera żadnych danych w arkuszu "Gantt_dane".');
         return;
       }
 
       setRows(known);
       setUnknownResources(unknown);
+      setSkippedRows(skipped);
       setStep('speeds');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Nieznany błąd parsowania pliku.';
@@ -86,15 +88,26 @@ export function ImportWizard({ lines, onSuccess }: Props) {
     if (file) processFile(file);
   }
 
-  async function handleCheckConflicts() {
+  /** Wysyła import; błąd serwera lub sieci pokazuje w oknie i zwraca null. */
+  async function sendImport(...args: Parameters<typeof checkAndExecuteImport>) {
     setLoading(true);
-    const result = await checkAndExecuteImport(rows, false);
-    setLoading(false);
-
-    if (!result.success) {
-      setParseError((result as { success: false; error: string }).error);
-      return;
+    setParseError(null);
+    try {
+      const result = await checkAndExecuteImport(...args);
+      if (result.success) return result;
+      setParseError(result.error);
+    } catch (err) {
+      console.error('Import nie powiódł się:', err);
+      setParseError('Nie udało się wysłać planu. Sprawdź połączenie i spróbuj ponownie.');
+    } finally {
+      setLoading(false);
     }
+    return null;
+  }
+
+  async function handleCheckConflicts() {
+    const result = await sendImport(rows, false);
+    if (!result) return;
 
     if ('preview' in result) {
       setPreview(result.preview);
@@ -104,17 +117,11 @@ export function ImportWizard({ lines, onSuccess }: Props) {
 
   async function handleImport() {
     if (!preview) return;
-    setLoading(true);
 
     const allRows = [...preview.newRows, ...preview.conflictingNew];
     const approvedConflictIds = preview.conflictingExisting.map((c) => c.id);
-    const result = await checkAndExecuteImport(allRows, true, approvedConflictIds);
-    setLoading(false);
-
-    if (!result.success) {
-      setParseError((result as { success: false; error: string }).error);
-      return;
-    }
+    const result = await sendImport(allRows, true, approvedConflictIds);
+    if (!result) return;
 
     if ('imported' in result) {
       setImportedCount(result.imported);
@@ -127,6 +134,7 @@ export function ImportWizard({ lines, onSuccess }: Props) {
     setFileName(null);
     setRows([]);
     setUnknownResources([]);
+    setSkippedRows([]);
     setPreview(null);
     setParseError(null);
     setImportDone(false);
@@ -261,6 +269,7 @@ export function ImportWizard({ lines, onSuccess }: Props) {
             <ImportPreviewTable
               rows={rows}
               unknownResources={unknownResources}
+              skippedRows={skippedRows}
               onRowsChange={setRows}
             />
             <div className="flex gap-4 pt-2">
@@ -289,6 +298,7 @@ export function ImportWizard({ lines, onSuccess }: Props) {
               newRows={preview.newRows}
               conflictingExisting={preview.conflictingExisting}
               conflictingNew={preview.conflictingNew}
+              overlapsInFile={preview.overlapsInFile}
             />
             <div className="flex gap-4 pt-2">
               <button

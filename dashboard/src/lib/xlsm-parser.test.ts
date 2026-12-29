@@ -4,7 +4,13 @@
  */
 
 import { describe, test, expect } from 'vitest';
-import { transformResourceToPlcId, resolveRows } from './xlsm-parser';
+import * as XLSX from 'xlsx';
+import {
+  parseGanttSheet,
+  parseXlsxDate,
+  transformResourceToPlcId,
+  resolveRows,
+} from './xlsm-parser';
 import type { ImportLine, ParsedRow } from './import-types';
 
 // ─── transformResourceToPlcId ────────────────────────────────────────────────
@@ -149,4 +155,48 @@ describe('resolveRows', () => {
 
     expect(unknown.filter((u) => u === 'Ex999')).toHaveLength(1);
   });
+});
+
+// ─── daty i pominięte wiersze ────────────────────────────────────────────────
+
+describe('parseXlsxDate — daty zapisane jako tekst', () => {
+  test.each([
+    ['04.05.2026 08:00', new Date(2026, 4, 4, 8, 0)],
+    ['15.04.2026 8:30:15', new Date(2026, 3, 15, 8, 30, 15)],
+    ['4-5-2026', new Date(2026, 4, 4)],
+    ['2026-05-04 08:00', new Date(2026, 4, 4, 8, 0)],
+    ['2026-05-04T08:00:00', new Date(2026, 4, 4, 8, 0)],
+    ['2026-05-04', new Date(2026, 4, 4)],
+  ])('%s', (text, expected) => {
+    expect(parseXlsxDate(text)).toEqual(expected);
+  });
+
+  test.each(['31.02.2026', '04.13.2026', '04.05.2026 25:00', '05/04/2026', 'jutro'])(
+    'odrzuca %s',
+    (text) => expect(parseXlsxDate(text)).toBeNull()
+  );
+});
+
+test('parseGanttSheet zgłasza wiersze, których nie importuje', () => {
+  const line = (index: string, start: unknown, end: unknown) => [
+    'Ex205', index, '', '', start, '', '', end,
+  ];
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Zasób', 'Indeks'],
+    line('OK', '04.05.2026 08:00', '04.05.2026 16:00'),
+    line('ZLA', 'jutro', '04.05.2026 16:00'),
+    [],
+    line('ODWROTNA', '04.05.2026 16:00', '04.05.2026 08:00'),
+    line('BEZ-DATY', '', '04.05.2026 08:00'),
+  ]);
+  const { rows, skipped } = parseGanttSheet({
+    SheetNames: ['Gantt_dane'],
+    Sheets: { Gantt_dane: sheet },
+  });
+  expect(rows.map((r) => r.productIndex)).toEqual(['OK']);
+  expect(skipped.map((r) => [r.rowNumber, r.label])).toEqual([
+    [3, 'Ex205 ZLA'],
+    [5, 'Ex205 ODWROTNA'],
+    [6, 'Ex205 BEZ-DATY'],
+  ]);
 });

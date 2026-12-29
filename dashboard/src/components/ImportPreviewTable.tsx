@@ -3,15 +3,16 @@
 import { format } from 'date-fns';
 import { pl } from 'date-fns/locale';
 import { AlertCircle } from 'lucide-react';
-import type { ImportRow } from '@/lib/import-types';
+import type { ImportRow, SkippedRow } from '@/lib/import-types';
 
 interface Props {
   rows: ImportRow[];
   unknownResources: string[];
+  skippedRows: SkippedRow[];
   onRowsChange: (rows: ImportRow[]) => void;
 }
 
-export function ImportPreviewTable({ rows, unknownResources, onRowsChange }: Props) {
+export function ImportPreviewTable({ rows, unknownResources, skippedRows, onRowsChange }: Props) {
   function handleSpeedChange(id: string, value: string) {
     const speed = parseFloat(value);
     onRowsChange(
@@ -33,6 +34,24 @@ export function ImportPreviewTable({ rows, unknownResources, onRowsChange }: Pro
             <p className="text-xs text-amber-700 mt-1">
               {unknownResources.join(', ')}
             </p>
+          </div>
+        </div>
+      )}
+
+      {skippedRows.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+          <AlertCircle size={16} className="text-amber-600 mt-0.5 shrink-0" />
+          <div>
+            <p className="text-[10px] font-black text-amber-800 uppercase tracking-widest">
+              Wiersze z błędem — pominięte ({skippedRows.length})
+            </p>
+            <ul className="text-xs text-amber-700 mt-1 max-h-32 overflow-y-auto">
+              {skippedRows.map((r) => (
+                <li key={r.rowNumber}>
+                  Wiersz {r.rowNumber} ({r.label}): {r.reason}
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
