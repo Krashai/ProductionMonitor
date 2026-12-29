@@ -1,16 +1,14 @@
 import { EventEmitter } from 'events';
 
-// Rozszerzamy typ globalny, aby zachować instancję podczas Hot Reload w Next.js
+// Emiter trzymamy globalnie, także na produkcji: Next.js może wczytać ten moduł
+// osobno dla akcji serwerowych i osobno dla /api/events, a kanał musi być jeden.
 const globalForEvents = global as unknown as {
   eventEmitter: EventEmitter;
 };
 
-// Singleton EventEmittera, który przetrwa odświeżanie kodu w trybie dev
 export const eventEmitter = globalForEvents.eventEmitter || new EventEmitter();
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForEvents.eventEmitter = eventEmitter;
-}
+globalForEvents.eventEmitter = eventEmitter;
 
 /**
  * Typy zdarzeń przesyłanych w systemie

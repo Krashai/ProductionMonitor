@@ -1,11 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { LineCard } from "./LineCard";
 import { Play, Pause, CalendarPlus, BarChart3, SlidersHorizontal, LayoutGrid } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
-import { useRouter } from 'next/navigation';
 import { useRealtimeUpdates } from "@/hooks/useRealtime";
 import { ConnectionStatus } from "./ConnectionStatus";
 import { Logo } from "@/components/brand/Logo";
@@ -33,40 +32,47 @@ interface Props {
   mode: AppMode;
 }
 
+const ROTATION_TIME_MS = 10_000;
+
 export function MainDashboard({ halls, mode }: Props) {
-  const [currentIndex, setCurrentIndex] = useState(0);
+  // Obiekt zamiast samego numeru: każde przełączenie, także na tę samą halę,
+  // zaczyna odliczanie od nowa.
+  const [slide, setSlide] = useState({ index: 0 });
   const [isPlaying, setIsPlaying] = useState(true);
   const [progress, setProgress] = useState(0);
-  const router = useRouter();
 
   // Aktywujemy subskrypcję zdarzeń Real-time (zamiast pollowania)
   const { status: realtimeStatus, lastEventAt } = useRealtimeUpdates();
 
-  const ROTATION_TIME = 10000;
+  const hallCount = halls?.length ?? 0;
+  // Hala mogła zniknąć z bazy, gdy była na ekranie.
+  const currentIndex = slide.index < hallCount ? slide.index : 0;
 
-  const nextSlide = useCallback(() => {
-    setCurrentIndex((prev) => (prev + 1) % (halls?.length || 1));
+  const showHall = (index: number) => {
+    setSlide({ index });
     setProgress(0);
-  }, [halls?.length]);
+  };
 
+  // Zależy od liczby hal, a nie od `halls`: nowe dane przychodzą co chwilę
+  // i zerowałyby odliczanie.
   useEffect(() => {
-    if (!isPlaying || !halls || halls.length === 0) return;
+    if (!isPlaying || hallCount === 0) return;
 
-    const interval = setInterval(nextSlide, ROTATION_TIME);
-    const progressInterval = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 100) return 0;
-        return prev + (100 / (ROTATION_TIME / 100));
-      });
+    const startedAt = Date.now();
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed >= ROTATION_TIME_MS) {
+        setSlide({ index: (currentIndex + 1) % hallCount });
+        setProgress(0);
+      } else {
+        setProgress((elapsed / ROTATION_TIME_MS) * 100);
+      }
     }, 100);
 
-    return () => {
-      clearInterval(interval);
-      clearInterval(progressInterval);
-    };
-  }, [isPlaying, nextSlide, halls, ROTATION_TIME]);
+    return () => clearInterval(interval);
+  }, [isPlaying, hallCount, currentIndex, slide]);
 
-  const currentHall = useMemo(() => halls?.[currentIndex], [halls, currentIndex]);
+  const currentHall = halls?.[currentIndex];
 
   if (!halls || halls.length === 0) return (
     <div className="flex flex-col items-center justify-center min-h-screen text-slate-400 italic">
@@ -103,10 +109,7 @@ export function MainDashboard({ halls, mode }: Props) {
             {halls.map((hall, idx) => (
               <button
                 key={hall.id}
-                onClick={() => {
-                  setCurrentIndex(idx);
-                  setProgress(0);
-                }}
+                onClick={() => showHall(idx)}
                 className={cn(
                   "px-4 py-2 rounded-lg text-[11px] font-black uppercase tracking-widest transition-all",
                   idx === currentIndex 

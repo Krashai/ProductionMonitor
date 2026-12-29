@@ -1,7 +1,7 @@
 'use server'
 
 import { prisma } from '@/lib/prisma';
-import { revalidatePath, unstable_cache } from 'next/cache';
+import { revalidatePath, revalidateTag, unstable_cache } from 'next/cache';
 import { format } from 'date-fns';
 import {
   computeLineReport,
@@ -16,6 +16,7 @@ import type {
   ImportRow,
 } from '@/lib/import-types';
 import { requirePlanningAccess } from '@/lib/auth';
+import { emitRealtimeEvent } from '@/lib/events';
 import {
   findOverlapsInFile,
   isValidSpeed,
@@ -85,6 +86,17 @@ export const getHallsWithLines = unstable_cache(
 );
 
 /**
+ * Po zmianie planu odświeża strony i powiadamia ekrany na hali.
+ * Najpierw unieważnienie danych, potem zdarzenie, tak jak w /api/notify.
+ */
+function refreshPlanViews() {
+  revalidatePath('/');
+  revalidatePath('/planning');
+  revalidateTag('halls-data');
+  emitRealtimeEvent({ type: 'PLAN_UPDATE', timestamp: new Date().toISOString() });
+}
+
+/**
  * Dodaje nowe zlecenie do planu produkcji
  */
 export async function addProductionPlan(data: {
@@ -129,8 +141,7 @@ export async function addProductionPlan(data: {
         plannedSpeed: data.plannedSpeed,
       },
     });
-    revalidatePath('/');
-    revalidatePath('/planning');
+    refreshPlanViews();
     return { success: true, plan };
   } catch (error) {
     console.error('Error adding production plan:', error);
@@ -191,8 +202,7 @@ export async function updateProductionPlan(id: string, data: {
       data: next,
     });
 
-    revalidatePath('/');
-    revalidatePath('/planning');
+    refreshPlanViews();
     revalidatePath(`/line/${updated.lineId}`);
     return { success: true, plan: updated };
   } catch (error) {
@@ -211,8 +221,7 @@ export async function deleteProductionPlan(id: string) {
     const deleted = await prisma.productionPlan.delete({
       where: { id },
     });
-    revalidatePath('/');
-    revalidatePath('/planning');
+    refreshPlanViews();
     revalidatePath(`/line/${deleted.lineId}`);
     return { success: true };
   } catch (error) {
@@ -1005,8 +1014,7 @@ export async function checkAndExecuteImport(
       });
     });
 
-    revalidatePath('/');
-    revalidatePath('/planning');
+    refreshPlanViews();
 
     return { success: true, imported: rows.length };
   } catch (error) {

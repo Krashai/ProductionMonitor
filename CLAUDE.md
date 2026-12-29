@@ -16,6 +16,8 @@ Monitoring linii produkcyjnych. `gateway/` (FastAPI + React) czyta sterowniki Si
 - W `/api/notify` najpierw `revalidateTag('halls-data')`, potem wysłanie zdarzenia. Odwrotna kolejność pokazuje stare dane.
 - Zbocze sygnału braków wykrywa gateway. Dashboard ufa wpisom `ScrapEvent` i nie liczy ich ponownie.
 - Próg `MIN_DISPLAY_SPEED` dotyczy tylko wyświetlania. W bazie zostają surowe wartości.
+- Kolumny dat bez strefy (`startTime`, `lastSeenAt`) zawierają UTC. Z Pythona zapisuj je bez `tzinfo`, bo inaczej Postgres przeliczy je na czas lokalny.
+- Próg offline (`useLineStaleness.ts`) musi być dłuższy niż dwa odświeżenia strony (`FALLBACK_POLL_MS`). Inaczej sprawne linie migają jako odłączone.
 - Backend gatewaya wymaga Pythona 3.11, jak w Dockerfile. Na 3.13 `python-snap7==1.3` się nie importuje.
 
 ## Granice

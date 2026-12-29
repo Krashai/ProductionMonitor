@@ -14,17 +14,21 @@ interface UseRealtimeResult {
 }
 
 const DEBOUNCE_MS = 500
+// Bez tego limitu ciągły strumień zdarzeń odkładałby odświeżenie w nieskończoność.
+const MAX_WAIT_MS = 2000
 const INITIAL_BACKOFF_MS = 1000
 const MAX_BACKOFF_MS = 30000
-// Fallback polling: safety net gdyby SSE wyglądał na żywy ale nie dostarczał eventów.
-const FALLBACK_POLL_MS = 60000
+// Odświeżanie bez zdarzeń. Potrzebne nie tylko przy awarii SSE: sygnał życia linii
+// (`lastSeenAt`) i początek planu nie wysyłają zdarzeń. Próg offline
+// w `useLineStaleness` zależy od tej wartości, więc zmieniaj oba razem.
+export const FALLBACK_POLL_MS = 15000
 
 /**
  * Subskrybuje strumień SSE z /api/events.
  *
  * Niezawodność:
  * - Automatyczny reconnect z exponential backoff (1s → 30s).
- * - Trailing-edge debounce zamiast leading throttle.
+ * - Trailing-edge debounce z limitem czekania, zamiast leading throttle.
  * - Po każdym (re)connect router.refresh() — reconciliacja danych.
  * - visibilitychange + online: wymuś reconnect+refresh gdy karta wraca z tła
  *   (resume PC, switch tab, sieć wraca). Bez tego browser może trzymać "OPEN"
@@ -38,16 +42,21 @@ export function useRealtimeUpdates(): UseRealtimeResult {
   const esRef = useRef<EventSource | null>(null)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const firstPendingAtRef = useRef(0)
   const fallbackPollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const backoffRef = useRef(INITIAL_BACKOFF_MS)
   const isMountedRef = useRef(true)
 
   const scheduleRefresh = useCallback(() => {
+    const now = Date.now()
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+    else firstPendingAtRef.current = now
+
+    const maxDelay = firstPendingAtRef.current + MAX_WAIT_MS - now
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null
       router.refresh()
-    }, DEBOUNCE_MS)
+    }, Math.max(0, Math.min(DEBOUNCE_MS, maxDelay)))
   }, [router])
 
   useEffect(() => {
@@ -132,7 +141,10 @@ export function useRealtimeUpdates(): UseRealtimeResult {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('online', onOnline)
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current)
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
       if (fallbackPollRef.current) clearInterval(fallbackPollRef.current)
       if (esRef.current) {
         esRef.current.close()
