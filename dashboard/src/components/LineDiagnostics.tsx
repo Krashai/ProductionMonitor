@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState, useEffect, useRef } from 'react';
-import { format, differenceInMinutes, isWithinInterval, addMinutes, eachHourOfInterval, min, max } from 'date-fns';
+import { format, differenceInMinutes, isWithinInterval, eachHourOfInterval, min, max } from 'date-fns';
 import { pl } from 'date-fns/locale';
 import { cn } from '@/lib/utils';
 import { addDowntimeComment, updateDowntimeComment } from '@/app/actions';
@@ -10,6 +10,7 @@ import { KPICard } from './KPICard';
 import { useRealtimeUpdates } from '@/hooks/useRealtime';
 import { ConnectionStatus } from './ConnectionStatus';
 import { displaySpeed } from '@/lib/speed';
+import { computeLineReport } from '@/lib/reporting/oee';
 
 type HistoryEntry = { time: string | Date; status: boolean; speed: number | string | null; _time: number };
 type Segment = { start: Date; end: Date; type: 'running' | 'downtime' };
@@ -64,7 +65,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
   const totalMinutes = differenceInMinutes(to, from);
   const [now, setNow] = useState(new Date());
   
-  const dragStartPos = useRef<{ x: number; y: number; date: Date; type: string; comments: any[] } | null>(null);
+  const dragStartPos = useRef<{ x: number; y: number; seg: Segment; comments: any[] } | null>(null);
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectionRange, setSelectionRange] = useState<{ start: Date; end: Date } | null>(null);
   const [modalData, setModalData] = useState<{ start: Date; end: Date; existingId?: string; } | null>(null);
@@ -78,6 +79,9 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
     return () => clearInterval(interval);
   }, []);
 
+  // Nowe dane sięgają dalej niż ostatni tik minutowy, więc „teraz” idzie razem z nimi.
+  useEffect(() => setNow(new Date()), [toStr]);
+
   // Jedno sortowanie historii (z precomputed _time) używane przez KPI i planLanes.
   // initialHistory zawiera zakotwiczenie (wpis sprzed okna) dodane przez getLineDetails —
   // dzięki temu carry-forward działa też dla linii bez zmian stanu w oknie.
@@ -90,13 +94,26 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
   );
 
   // --- LOGIKA KPI ---
+  // Dostępność i przestoje liczy ta sama funkcja co w raporcie, więc obie strony
+  // pokazują to samo. Wydajność liczymy tutaj, bo raport nie zna prędkości.
   // Carry-forward: dane są sparse, więc dla każdego planu bierzemy stan "zakotwiczony"
   // w ostatnim wpisie <= rangeStart i iterujemy przez zmiany wewnątrz zakresu.
   // Bez tego KPI ignorowało czas od rangeStart do pierwszej zmiany wewnątrz okna —
   // linia stabilnie pracująca miała Dostępność 0%.
   const kpi = useMemo(() => {
-    let totalPlannedMinutes = 0;
-    let actualWorkMinutes = 0;
+    const fromMs = from.getTime();
+    const report = computeLineReport({
+      from,
+      to,
+      now,
+      plans: initialPlans.map((p) => ({ startTime: new Date(p.startTime), endTime: new Date(p.endTime) })),
+      history: sortedHistory
+        .filter((h) => h._time >= fromMs)
+        .map((h) => ({ time: new Date(h._time), status: h.status === true })),
+      priorStatus: sortedHistory.filter((h) => h._time < fromMs).at(-1)?.status === true,
+      scrapCount: 0,
+    });
+
     let speedSum = 0;
     let speedCount = 0;
 
@@ -107,7 +124,6 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       const rangeEnd = Math.min(pEnd, now.getTime());
       if (rangeStart >= rangeEnd) continue;
 
-      totalPlannedMinutes += (rangeEnd - rangeStart) / 60000;
       const plannedSpeed = parseFloat(plan.plannedSpeed) || 1;
 
       const anchorIdx = findAnchorIndex(sortedHistory, rangeStart);
@@ -120,7 +136,6 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
         if (endMs <= startMs) return;
         if (!status || speed <= 0) return;
         const durationMinutes = (endMs - startMs) / 60000;
-        actualWorkMinutes += durationMinutes;
         const ratio = speed / plannedSpeed;
         speedSum += Math.min(ratio, 1) * durationMinutes;
         speedCount += durationMinutes;
@@ -138,20 +153,19 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       accumulate(cursor, rangeEnd, currentStatus, currentSpeed);
     }
 
-    const availability = totalPlannedMinutes > 0 ? (actualWorkMinutes / totalPlannedMinutes) * 100 : 0;
     const performance = speedCount > 0 ? (speedSum / speedCount) * 100 : 0;
 
-    const downtimeTotal = Math.max(0, totalPlannedMinutes - actualWorkMinutes);
+    const downtimeTotal = Math.round((report.plannedTimeMs - report.workingTimeMs) / 60000);
     const downtimeHours = Math.floor(downtimeTotal / 60);
-    const downtimeMinutes = Math.round(downtimeTotal % 60);
+    const downtimeMinutes = downtimeTotal % 60;
 
     return {
-      availability: Math.min(availability, 100),
+      availability: report.availability ?? 0,
       performance: Math.min(performance, 100),
       downtimeHours,
       downtimeMinutes,
     };
-  }, [initialPlans, sortedHistory, from, now]);
+  }, [initialPlans, sortedHistory, from, to, now]);
 
   // --- LOGIKA OSI CZASU ---
   const getPosition = (date: Date) => {
@@ -174,7 +188,9 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       let segs: Segment[] = [];
       const planStartMs = Math.max(new Date(plan.startTime).getTime(), from.getTime());
       const planEndMs = Math.min(new Date(plan.endTime).getTime(), to.getTime());
-      if (planStartMs >= planEndMs) return { ...plan, segments: [] };
+      if (planStartMs >= planEndMs) return null;
+      // Przyszłość zostaje pusta: status zna się tylko do teraz.
+      const knownEndMs = Math.min(planEndMs, now.getTime());
 
       const anchorIdx = findAnchorIndex(sortedHistory, planStartMs);
       let currentStatus: boolean = anchorIdx >= 0 ? sortedHistory[anchorIdx].status === true : false;
@@ -183,15 +199,15 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       for (let i = Math.max(0, anchorIdx + 1); i < sortedHistory.length; i++) {
         const h = sortedHistory[i];
         if (h._time <= cursor) continue;
-        if (h._time >= planEndMs) break;
+        if (h._time >= knownEndMs) break;
         segs = pushSegment(segs, cursor, h._time, currentStatus);
         currentStatus = h.status === true;
         cursor = h._time;
       }
-      segs = pushSegment(segs, cursor, planEndMs, currentStatus);
+      segs = pushSegment(segs, cursor, knownEndMs, currentStatus);
 
       return { ...plan, segments: segs };
-    }).filter(p => p.segments.length > 0);
+    }).filter(p => p !== null);
 
     // Sortowanie po czasie startu
     segments.sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
@@ -211,7 +227,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
       if (!added) lanes.push([plan]);
     });
     return lanes;
-  }, [initialPlans, sortedHistory, from, to]);
+  }, [initialPlans, sortedHistory, from, to, now]);
 
   // --- OBSŁUGA INTERAKCJI ---
   const handleEditClick = (comment: any) => {
@@ -220,27 +236,31 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
     setActionChoice(null);
   };
 
-  const onMouseDown = (e: React.MouseEvent, date: Date, type: string, comments: any[]) => {
-    if (type === 'running') return;
-    dragStartPos.current = { x: e.clientX, y: e.clientY, date, type, comments };
+  const onMouseDown = (e: React.MouseEvent, seg: Segment, comments: any[]) => {
+    if (seg.type === 'running') return;
+    dragStartPos.current = { x: e.clientX, y: e.clientY, seg, comments };
   };
 
-  const onMouseMove = (e: React.MouseEvent, date: Date) => {
+  const onMouseMove = (e: React.MouseEvent, seg: Segment) => {
     if (!dragStartPos.current) return;
     const dist = Math.sqrt(Math.pow(e.clientX - dragStartPos.current.x, 2) + Math.pow(e.clientY - dragStartPos.current.y, 2));
     if (dist > 5) {
       setIsSelecting(true);
-      setSelectionRange({ start: min([dragStartPos.current.date, date]), end: max([dragStartPos.current.date, addMinutes(date, 15)]) });
+      const first = dragStartPos.current.seg;
+      // Czas pracy, na którym zatrzymał się kursor, nie należy do opisu.
+      const reached = seg.type === 'running' ? seg.start : seg.end;
+      setSelectionRange({ start: min([first.start, seg.start]), end: max([first.end, reached]) });
     }
   };
 
   const onMouseUp = () => {
     if (!dragStartPos.current) return;
+    const { start, end } = dragStartPos.current.seg;
     if (!isSelecting) {
       if (dragStartPos.current.comments.length > 0) {
-        setActionChoice({ start: dragStartPos.current.date, end: addMinutes(dragStartPos.current.date, 15), comments: dragStartPos.current.comments });
+        setActionChoice({ start, end, comments: dragStartPos.current.comments });
       } else {
-        setModalData({ start: dragStartPos.current.date, end: addMinutes(dragStartPos.current.date, 15) });
+        setModalData({ start, end });
         setCommentText('');
       }
     } else if (selectionRange) {
@@ -332,7 +352,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
                             const cEnd = new Date(c.endTime).getTime();
                             return cStart < segEndMs && cEnd > segStartMs;
                           });
-                          const isBeingSelected = selectionRange && isWithinInterval(seg.start, { start: selectionRange.start, end: selectionRange.end });
+                          const isBeingSelected = selectionRange && seg.start >= selectionRange.start && seg.start < selectionRange.end;
                           const shouldShowDot = matchingComments.some(c => {
                             const midTime = new Date((new Date(c.startTime).getTime() + new Date(c.endTime).getTime()) / 2);
                             return isWithinInterval(midTime, { start: seg.start, end: seg.end });
@@ -340,7 +360,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
 
                           return (
                             <div key={idx}
-                              onMouseDown={(e) => onMouseDown(e, seg.start, seg.type, matchingComments)}
+                              onMouseDown={(e) => onMouseDown(e, seg, matchingComments)}
                               className={cn(
                                 "h-full border-r border-white/5 last:border-0 relative transition-all group/seg",
                                 seg.type === 'running' ? "bg-emerald-500" : "bg-rose-500 cursor-crosshair hover:brightness-110 shadow-inner",
@@ -348,7 +368,7 @@ export function LineDiagnostics({ lineId, initialPlans, initialHistory, initialC
                                 shouldShowDot && "after:absolute after:top-1/2 after:left-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:w-2.5 after:h-2.5 after:bg-white after:rounded-full after:shadow-lg after:border-2 after:border-rose-500"
                               )}
                               style={{ width: `${segWidth}%` }}
-                              onMouseMove={(e) => onMouseMove(e, seg.start)}
+                              onMouseMove={(e) => onMouseMove(e, seg)}
                             >
                               {matchingComments.length > 0 && !isSelecting && (
                                 <div className="absolute opacity-0 group-hover/seg:opacity-100 transition-opacity bottom-full left-0 z-[100] pb-4 pointer-events-none min-w-[280px]">

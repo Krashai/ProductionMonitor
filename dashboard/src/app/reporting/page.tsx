@@ -52,8 +52,13 @@ export default function ReportingPage() {
 
   const fetchData = useCallback(async () => {
     startTransition(async () => {
-      const result = await getReportingData(dateRange.from, dateRange.to);
-      setData(result);
+      try {
+        setData(await getReportingData(dateRange.from, dateRange.to));
+      } catch (error) {
+        // Akcja serwerowa łapie błędy bazy sama; tu trafia brak połączenia.
+        console.error('Nie udało się pobrać raportu:', error);
+        setData({ factorySummary: null, halls: [] });
+      }
     });
   }, [dateRange.from, dateRange.to]);
 
@@ -228,7 +233,25 @@ export default function ReportingPage() {
           );
         })()}
 
-        {data && (
+        {data && !data.factorySummary && (
+          <div className="text-center py-40 bg-white rounded-[3rem] border-2 border-dashed border-rose-100">
+            <div className="w-20 h-20 bg-rose-50 rounded-full flex items-center justify-center mx-auto mb-6">
+              <AlertCircle className="text-rose-400" size={40} />
+            </div>
+            <p className="text-sm font-bold text-slate-700">
+              Nie udało się przygotować raportu. Serwer lub baza danych nie odpowiada.
+            </p>
+            <button
+              onClick={fetchData}
+              disabled={isPending}
+              className="mt-6 px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all disabled:opacity-50"
+            >
+              Spróbuj ponownie
+            </button>
+          </div>
+        )}
+
+        {data?.factorySummary && (
           <>
             {/* --- HALL REPORTS --- */}
             <div className="space-y-8 mt-12 pt-12 border-t border-slate-100">

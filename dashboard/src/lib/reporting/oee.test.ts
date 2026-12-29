@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeLineReport,
+  findIncidents,
   aggregatePlannedLines,
   buildHealthDistribution,
   type Plan,
@@ -325,5 +326,47 @@ describe('buildHealthDistribution', () => {
     expect(d.green).toBe(1); // 85.1
     expect(d.yellow).toBe(2); // 85, 60
     expect(d.red).toBe(1); // 59.9
+  });
+});
+
+describe('findIncidents', () => {
+  const at = (hhmm: string) => new Date(`2026-01-10T${hhmm}:00Z`);
+  const find = (over: Partial<Parameters<typeof findIncidents>[0]>) =>
+    findIncidents({
+      from: at('06:00'),
+      to: at('14:00'),
+      now: at('14:00'),
+      plans: [{ startTime: at('08:00'), endTime: at('12:00') }],
+      history: [],
+      priorStatus: true,
+      ...over,
+    }).map((i) => [i.startTime.toISOString().slice(11, 16), i.endTime.toISOString().slice(11, 16), i.durationMs / 60000]);
+
+  it('postój z kilkoma wpisami prędkości to jeden incydent', () => {
+    const stops = ['09:00', '09:06', '09:12', '09:18'].map((t) => ({ time: at(t), status: false }));
+    expect(find({ history: [...stops, { time: at('09:24'), status: true }] })).toEqual([['09:00', '09:24', 24]]);
+  });
+
+  it('pomija postój krótszy niż 10 minut i postój poza planem', () => {
+    const history = [
+      { time: at('06:30'), status: false },
+      { time: at('07:30'), status: true },
+      { time: at('09:00'), status: false },
+      { time: at('09:09'), status: true },
+    ];
+    expect(find({ history })).toEqual([]);
+  });
+
+  it('nakładające się plany nie dublują postoju', () => {
+    const plans = [
+      { startTime: at('08:00'), endTime: at('11:00') },
+      { startTime: at('09:00'), endTime: at('12:00') },
+    ];
+    const history = [{ time: at('09:30'), status: false }, { time: at('10:00'), status: true }];
+    expect(find({ plans, history })).toEqual([['09:30', '10:00', 30]]);
+  });
+
+  it('trwający postój kończy się teraz, a nie z końcem planu', () => {
+    expect(find({ now: at('10:00'), history: [{ time: at('09:30'), status: false }] })).toEqual([['09:30', '10:00', 30]]);
   });
 });

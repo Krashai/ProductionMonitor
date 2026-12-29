@@ -149,7 +149,7 @@ function buildRunningIntervals(
 }
 
 /** Clip and merge plans to the computable window `[from, min(to, now)]`. */
-function buildPlanIntervals(input: LineComputationInput): Interval[] {
+function buildPlanIntervals(input: Omit<LineComputationInput, 'scrapCount'>): Interval[] {
   const from = input.from.getTime();
   const upperBound = Math.min(input.to.getTime(), input.now.getTime());
   if (upperBound <= from) return [];
@@ -210,6 +210,50 @@ export function computeLineReport(input: LineComputationInput): LineComputed {
     oee,
     scrapCount: input.scrapCount,
   };
+}
+
+export interface Incident {
+  startTime: Date;
+  endTime: Date;
+  durationMs: number;
+}
+
+/** Shorter stops are not reported as incidents. */
+export const INCIDENT_THRESHOLD_MS = 10 * 60 * 1000;
+
+/**
+ * Stops of at least {@link INCIDENT_THRESHOLD_MS} inside planned time.
+ *
+ * Works on merged intervals, not on raw samples: the gateway also writes a
+ * sample when only the speed changes, so one stop can span many samples.
+ */
+export function findIncidents(
+  input: Omit<LineComputationInput, 'scrapCount'>
+): Incident[] {
+  const from = input.from.getTime();
+  const upperBound = Math.min(input.to.getTime(), input.now.getTime());
+  const running = buildRunningIntervals(
+    input.history,
+    input.priorStatus,
+    from,
+    upperBound
+  );
+
+  const stopped: Interval[] = [];
+  let cursor = from;
+  for (const run of running) {
+    if (run.start > cursor) stopped.push({ start: cursor, end: run.start });
+    cursor = run.end;
+  }
+  if (upperBound > cursor) stopped.push({ start: cursor, end: upperBound });
+
+  return intersectIntervals(stopped, buildPlanIntervals(input))
+    .filter((iv) => iv.end - iv.start >= INCIDENT_THRESHOLD_MS)
+    .map((iv) => ({
+      startTime: new Date(iv.start),
+      endTime: new Date(iv.end),
+      durationMs: iv.end - iv.start,
+    }));
 }
 
 export interface PlannedAggregate {
