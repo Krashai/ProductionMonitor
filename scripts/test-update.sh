@@ -16,6 +16,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 STARA=${TEST_STARA:-pi-production-2026-10-28}
 T=$(mktemp -d /tmp/pm-test-update.XXXXXX)
 PI=$T/pi
+UDANY=
 
 if [ -n "$(docker ps -aq --filter name=^pm-)" ]; then
   echo "Na tym komputerze są już kontenery pm-*. Test ich nie ruszy, więc nie wystartuje." >&2
@@ -26,6 +27,8 @@ sprzataj() {
   docker rm -f pm-test-plc >/dev/null 2>&1 || true
   [ ! -d "$PI" ] || (cd "$PI" && docker compose -p pmtest down -v --remove-orphans >/dev/null 2>&1) || true
   docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(pm-kopia/|pmtest-)' | xargs -r docker rmi >/dev/null 2>&1 || true
+  # Po nieudanym teście katalog z logami zostaje.
+  [ -z "$UDANY" ] || rm -rf "$T"
 }
 trap sprzataj EXIT
 
@@ -129,4 +132,4 @@ printf 't\n' | ./update.sh cofnij || zle "ręczny powrót się nie udał"
 [ "$(stan)" = "$PRZED" ] || { diff <(echo "$PRZED") <(stan) || true; zle "po ręcznym powrocie stan różni się od wyjściowego"; }
 
 etap "Wszystkie próby się udały"
-rm -rf "$T"
+UDANY=1
