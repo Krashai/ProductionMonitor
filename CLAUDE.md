@@ -19,6 +19,7 @@ Monitoring linii produkcyjnych. `gateway/` (FastAPI + React) czyta sterowniki Si
 - Próg `MIN_DISPLAY_SPEED` dotyczy tylko wyświetlania. W bazie zostają surowe wartości.
 - Kolumny dat bez strefy (`startTime`, `lastSeenAt`) zawierają UTC. Z Pythona zapisuj je bez `tzinfo`, bo inaczej Postgres przeliczy je na czas lokalny.
 - Próg offline (60 s) jest w trzech miejscach: `useLineStaleness.ts`, `oee.ts` i `worker.py`. Zmieniaj je razem. Musi być dłuższy niż dwa odświeżenia strony (`FALLBACK_POLL_MS`). Inaczej sprawne linie migają jako odłączone.
+- `update.sh` zna nazwy kontenerów i usług z `docker-compose.yml`, strony dashboardu i wymagane wartości `.env`. Zmieniając je, popraw też skrypt i uruchom `scripts/test-update.sh`.
 - Backend gatewaya wymaga Pythona 3.11, jak w Dockerfile. Na 3.13 `python-snap7==1.3` się nie importuje.
 
 ## Granice

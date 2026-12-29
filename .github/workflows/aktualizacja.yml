@@ -1,0 +1,35 @@
+name: Próba aktualizacji
+
+# Buduje system dwa razy, więc działa tylko przy zmianach, które mogą
+# zepsuć update.sh.
+on:
+  pull_request:
+    paths:
+      - update.sh
+      - scripts/test-update.sh
+      - docker-compose.yml
+      - .env.example
+      - '**/Dockerfile*'
+      - dashboard/init-db.sh
+      - dashboard/prisma/**
+      - gateway/backend/app/db/models.py
+      - .github/workflows/aktualizacja.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aktualizacja-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aktualizacja-arm:
+    # Procesor ARM, jak w Raspberry Pi na produkcji.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Test zaczyna od starszej wersji z tagu.
+          fetch-depth: 0
+      - run: scripts/test-update.sh
