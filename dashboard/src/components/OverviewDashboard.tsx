@@ -20,9 +20,10 @@ interface Hall {
 interface Props {
   halls: Hall[];
   mode: AppMode;
+  showReports: boolean;
 }
 
-export function OverviewDashboard({ halls, mode }: Props) {
+export function OverviewDashboard({ halls, mode, showReports }: Props) {
   const { status: realtimeStatus, lastEventAt } = useRealtimeUpdates();
   const lineCounts = useMemo(() => halls.map(h => h.lines.length), [halls]);
   const { outerRef, templateRows } = useHallGridRows(lineCounts);
@@ -73,13 +74,15 @@ export function OverviewDashboard({ halls, mode }: Props) {
               <CalendarPlus size={14} />
               <span className='text-[10px] font-black uppercase tracking-widest'>Planowanie</span>
             </Link>
-            <Link
-              href='/reporting'
-              className='flex items-center gap-1.5 text-slate-400 hover:text-slate-900 transition-colors'
-            >
-              <BarChart3 size={14} />
-              <span className='text-[10px] font-black uppercase tracking-widest'>Raporty</span>
-            </Link>
+            {showReports && (
+              <Link
+                href='/reporting'
+                className='flex items-center gap-1.5 text-slate-400 hover:text-slate-900 transition-colors'
+              >
+                <BarChart3 size={14} />
+                <span className='text-[10px] font-black uppercase tracking-widest'>Raporty</span>
+              </Link>
+            )}
             <Link
               href='/config'
               className='flex items-center gap-1.5 text-slate-400 hover:text-slate-900 transition-colors'

@@ -30,11 +30,12 @@ interface Hall {
 interface Props {
   halls: Hall[];
   mode: AppMode;
+  showReports: boolean;
 }
 
 const ROTATION_TIME_MS = 10_000;
 
-export function MainDashboard({ halls, mode }: Props) {
+export function MainDashboard({ halls, mode, showReports }: Props) {
   // Obiekt zamiast samego numeru: każde przełączenie, także na tę samą halę,
   // zaczyna odliczanie od nowa.
   const [slide, setSlide] = useState({ index: 0 });
@@ -158,13 +159,15 @@ export function MainDashboard({ halls, mode }: Props) {
             <span className="text-[10px] font-black uppercase tracking-widest">Planowanie</span>
           </Link>
 
-          <Link
-            href="/reporting"
-            className="flex items-center gap-2 text-slate-400 hover:text-slate-900 transition-colors group"
-          >
-            <BarChart3 size={16} />
-            <span className="text-[10px] font-black uppercase tracking-widest">Raporty</span>
-          </Link>
+          {showReports && (
+            <Link
+              href="/reporting"
+              className="flex items-center gap-2 text-slate-400 hover:text-slate-900 transition-colors group"
+            >
+              <BarChart3 size={16} />
+              <span className="text-[10px] font-black uppercase tracking-widest">Raporty</span>
+            </Link>
+          )}
 
           <Link
             href="/config"

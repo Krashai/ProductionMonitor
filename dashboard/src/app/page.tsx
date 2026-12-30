@@ -1,6 +1,7 @@
 import { getHallsWithLines } from "./actions";
 import { MainDashboard } from "@/components/MainDashboard";
 import { getAppMode } from "@/lib/settings";
+import { reportsEnabled } from "@/lib/reporting/enabled";
 
 // Wallboard pokazuje dane produkcyjne na żywo — render per żądanie, bez
 // statycznego prerenderu (przy buildzie nie ma bazy/DATABASE_URL, a fetch
@@ -16,7 +17,7 @@ export default async function Home() {
     // więc shell jest przypięty do wysokości ekranu (h-screen) i nie przewija.
     // Cała treść musi zmieścić się w jednym widoku — patrz MainDashboard.
     <main className="h-screen overflow-hidden bg-white">
-      <MainDashboard halls={halls} mode={mode} />
+      <MainDashboard halls={halls} mode={mode} showReports={reportsEnabled()} />
     </main>
   );
 }

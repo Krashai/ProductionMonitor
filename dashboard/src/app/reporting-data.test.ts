@@ -21,6 +21,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const report = (days: number) => getReportingData(new Date(Date.now() - days * DAY), new Date());
 
 beforeEach(() => {
+  vi.stubEnv('REPORTS_ENABLED', 'true');
   prisma.hall.findMany.mockResolvedValue([
     { id: 'h1', name: 'HALA 1', lines: [{ id: 'l1', name: 'LP1', comments: [] }] },
   ]);
@@ -63,4 +64,11 @@ it('utrata połączenia przed okresem trafia do raportu jako brak danych', async
   expect(stats.noDataTimeMs).toBe(stats.plannedTimeMs);
   expect(stats.oee).toBeNull();
   expect(incidents).toEqual([]);
+});
+
+it('przy wyłączonych raportach nie odpytuje bazy', async () => {
+  vi.stubEnv('REPORTS_ENABLED', undefined);
+  vi.clearAllMocks();
+  expect(await report(7)).toEqual({ factorySummary: null, halls: [] });
+  expect(prisma.hall.findMany).not.toHaveBeenCalled();
 });
