@@ -17,6 +17,7 @@ import type {
   ImportPreview,
   ImportRow,
 } from '@/lib/import-types';
+import { reportsEnabled } from '@/lib/reporting/enabled';
 import { requirePlanningAccess } from '@/lib/auth';
 import { emitRealtimeEvent } from '@/lib/events';
 import {
@@ -520,6 +521,8 @@ function emptyLineReport(from: Date, to: Date): LineComputed {
  * Pobiera dane raportowe dla wszystkich hal w podanym zakresie czasu
  */
 export async function getReportingData(from: Date, to: Date): Promise<ReportingData> {
+  // Akcję da się wywołać także z karty otwartej przed wyłączeniem raportów.
+  if (!reportsEnabled()) return { factorySummary: null, halls: [] };
   try {
     const duration = to.getTime() - from.getTime();
     const prevFrom = new Date(from.getTime() - duration);

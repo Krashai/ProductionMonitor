@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 const getReportingData = vi.hoisted(() => vi.fn());
 vi.mock('@/app/actions', () => ({ getReportingData }));
 
-import ReportingPage from './page';
+import { ReportingDashboard } from './ReportingDashboard';
 
 afterEach(cleanup);
 
@@ -16,7 +16,7 @@ const failures = {
 
 it.each(Object.entries(failures))('%s pokazuje komunikat i pozwala ponowić', async (_, fail) => {
   fail();
-  render(<ReportingPage />);
+  render(<ReportingDashboard />);
   expect(await screen.findByText(/Nie udało się przygotować raportu/)).toBeTruthy();
 
   getReportingData.mockResolvedValueOnce({

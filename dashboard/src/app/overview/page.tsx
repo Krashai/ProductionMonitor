@@ -1,6 +1,7 @@
 import { getHallsWithLines } from '../actions';
 import { OverviewDashboard } from '@/components/OverviewDashboard';
 import { getAppMode } from '@/lib/settings';
+import { reportsEnabled } from '@/lib/reporting/enabled';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +10,7 @@ export default async function OverviewPage() {
 
   return (
     <main className='h-screen overflow-hidden bg-white'>
-      <OverviewDashboard halls={halls} mode={mode} />
+      <OverviewDashboard halls={halls} mode={mode} showReports={reportsEnabled()} />
     </main>
   );
 }

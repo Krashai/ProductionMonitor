@@ -23,6 +23,8 @@ Linter dashboardu zgłasza 60 zastanych błędów, więc porównuj tylko pliki, 
 
 `scripts/start-dashboard.sh` stawia dashboard na `http://localhost:3100` z jednorazową bazą i danymi testowymi. Podaje też hasło, adres bazy i miejsce logu. Na koniec uruchom go z argumentem `stop`.
 
+Raporty są domyślnie wyłączone. Aby je sprawdzić, uruchom skrypt z `REPORTS_ENABLED=true`.
+
 Obejrzyj zmienione strony w przeglądarce (Playwright) i sprawdź konsolę oraz log aplikacji. Na co zwrócić uwagę:
 
 - Widok linii działa w obu trybach, `PLAN_MODE` i `NO_PLAN_MODE` (przełącznik na `/config`). HALA 1 ma linie pracujące, stojącą, offline i bez planu.
