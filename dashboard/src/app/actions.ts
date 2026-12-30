@@ -26,6 +26,8 @@ import {
   validatePlan,
 } from '@/lib/plan-rules';
 
+type LatestSample = { lineId: string; time: Date; status: boolean; speed: number };
+
 /**
  * Pobiera wszystkie hale wraz z liniami i ich aktualnym stanem
  * ZOPTYMALIZOWANE CACHE'OWANIEM
@@ -39,7 +41,7 @@ export const getHallsWithLines = unstable_cache(
     // ("Brak danych. Uruchom seed bazy danych" przy padniętym Postgresie).
     // Rzucamy dalej, error boundary Next.js pokaże komunikat awarii.
     console.log('--- FETCHING HALLS START (DB QUERY) ---');
-    const halls = await prisma.hall.findMany({
+    const hallsPromise = prisma.hall.findMany({
       include: {
         lines: {
           orderBy: { name: 'asc' },
@@ -51,12 +53,6 @@ export const getHallsWithLines = unstable_cache(
             plcId: true,
             isOnline: true,
             lastSeenAt: true,
-            history: {
-              orderBy: [
-                { time: 'desc' },
-              ],
-              take: 1,
-            },
             plans: {
               where: {
                 startTime: { lte: now },
@@ -80,8 +76,31 @@ export const getHallsWithLines = unstable_cache(
       },
     });
 
+    // Osobne zapytanie, bo zagnieżdżone `history: { take: 1 }` Prisma wykonuje
+    // bez LIMIT: wczytuje całą historię wszystkich linii i wybiera wpis w pamięci.
+    const latestPromise = prisma.$queryRaw<LatestSample[]>`
+      SELECT h."lineId", h."time", h."status", h."speed"
+      FROM lines l
+      CROSS JOIN LATERAL (
+        SELECT "lineId", "time", "status", "speed"
+        FROM machine_status_history
+        WHERE "lineId" = l."id"
+        ORDER BY "time" DESC
+        LIMIT 1
+      ) h
+    `;
+
+    const [halls, latest] = await Promise.all([hallsPromise, latestPromise]);
+    const latestByLine = new Map(latest.map((sample) => [sample.lineId, sample]));
+
     console.log(`--- FETCHED ${halls.length} HALLS ---`);
-    return JSON.parse(JSON.stringify(halls));
+    return JSON.parse(JSON.stringify(halls.map((hall) => ({
+      ...hall,
+      lines: hall.lines.map((line) => {
+        const sample = latestByLine.get(line.id);
+        return { ...line, history: sample ? [sample] : [] };
+      }),
+    }))));
   },
   ['halls-overview'],
   { revalidate: 2, tags: ['halls-data'] }
