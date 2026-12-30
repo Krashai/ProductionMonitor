@@ -13,7 +13,7 @@ This document describes the network configuration for the dashboard to integrate
 - This ensures that even though the projects are separate, the dashboard can always reach the gateway via its stable physical interface.
 
 ### 2. Database Stability
-- Disabled `TS_TUNE` for the TimescaleDB container to prevent crashes related to system resource detection on the Raspberry Pi.
+- The main `docker-compose.yml` passes fixed memory settings to PostgreSQL, because the TimescaleDB image otherwise sizes them to the whole Raspberry Pi.
 
 ## Verification
 - Confirmed "📡 Subscribed to plc/gate/data/#" in the container logs.
