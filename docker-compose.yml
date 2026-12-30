@@ -1,10 +1,18 @@
 version: '3.8'
 
+# Bez limitu logi kontenerów rosną aż do zapełnienia dysku.
+x-logging: &logi
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # --- PLC GATEWAY SERVICES ---
   gateway-backend:
     build: ./gateway/backend
     container_name: pm-gateway-backend
+    logging: *logi
     ports:
       - "${GATEWAY_BIND_IP:-0.0.0.0}:8000:8000"
     volumes:
@@ -28,6 +36,7 @@ services:
   gateway-frontend:
     build: ./gateway/frontend
     container_name: pm-gateway-frontend
+    logging: *logi
     ports:
       - "${GATEWAY_BIND_IP:-0.0.0.0}:3000:80"
     volumes:
@@ -45,12 +54,25 @@ services:
   dashboard-db:
     image: timescale/timescaledb:latest-pg15
     container_name: pm-dashboard-db
+    logging: *logi
+    # Obraz przy tworzeniu bazy ustawia shared_buffers na 25% pamięci urządzenia,
+    # a na tym samym Raspberry Pi działają też inne aplikacje. Te wartości mają
+    # pierwszeństwo przed postgresql.conf, więc obejmują także istniejącą bazę.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=64MB
     environment:
       POSTGRES_USER: user
       # Działa tylko przy tworzeniu bazy. W istniejącej zmień hasło przez ALTER USER.
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD musi być ustawione w .env (openssl rand -hex 24)}
       POSTGRES_DB: line_gantt
-      TS_TUNE: "off"
       TZ: Europe/Warsaw
     ports:
       # Tylko z hosta. Kontenery łączą się przez sieć Dockera.
@@ -75,6 +97,7 @@ services:
       dockerfile: Dockerfile.prod
       target: builder
     container_name: pm-dashboard-db-init
+    logging: *logi
     depends_on:
       dashboard-db:
         condition: service_healthy
@@ -92,6 +115,7 @@ services:
       dockerfile: Dockerfile.prod
       target: runner
     container_name: pm-dashboard-app
+    logging: *logi
     depends_on:
       dashboard-db-init:
         condition: service_completed_successfully

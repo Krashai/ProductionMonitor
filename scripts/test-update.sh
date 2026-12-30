@@ -46,6 +46,7 @@ stan() {
   sql -c "SELECT count(*) FROM machine_status_history WHERE id LIKE 'test-%'"
   sql -c "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1, 2" | sha256sum
   docker inspect -f '{{.Name}} {{.Image}}' pm-dashboard-app pm-gateway-backend pm-gateway-frontend pm-dashboard-db
+  sql -c 'SHOW shared_buffers' -c 'SHOW work_mem'
 }
 
 aktualizuj() { # cel odpowiedzi...
@@ -119,6 +120,10 @@ etap "Udana aktualizacja"
 aktualizuj origin/master "${HASLA[@]}" t t || zle "aktualizacja się nie udała"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || zle "kod nie jest nowy"
 [ "$(sql -c 'SELECT count(*) FROM production_plans')" = 40 ] || zle "zginęły plany"
+[ "$(sql -c 'SHOW shared_buffers')" = 256MB ] || zle "baza nie ma limitu pamięci"
+for k in db app; do
+  [ "$(docker inspect -f '{{index .HostConfig.LogConfig.Config "max-size"}}' "pm-dashboard-$k")" = 10m ] || zle "logi pm-dashboard-$k nie mają limitu"
+done
 grep -q '"poll_rate": 0.5' gateway/backend/config/settings.json || zle "zginęło ustawienie poll_rate"
 # Hasło ze znakiem $ musi dojść do gatewaya bez zmian.
 docker exec pm-gateway-backend python -c '
